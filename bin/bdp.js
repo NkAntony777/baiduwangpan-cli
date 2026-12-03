@@ -251,7 +251,13 @@ function writeJsonFile(filePath, body) {
 }
 
 function output(data, jsonFlag, formatter, options = {}) {
-  const safe = redactEnvelopeSecrets(redactEnvelopePaths(data), 0, options.allowSecrets === true);
+  // 与 emitJson 同一口径：raw（引擎原文，远端可控）必须先包边界标记。
+  // output() 是**第二个** JSON 出口（17+ 条命令走它），只改 emitJson 会漏掉它们。
+  const safe = redactEnvelopeSecrets(
+    redactEnvelopePaths(markUntrustedRawFields(data)),
+    0,
+    options.allowSecrets === true
+  );
   const jsonFile =
     options.noJsonFile === true || !cliArgs || !cliArgs.flags ? null : cliArgs.flags.jsonFile || null;
   const payload = options.noOk === true ? safe : withOk(safe);
@@ -271,7 +277,11 @@ function output(data, jsonFlag, formatter, options = {}) {
 }
 
 function emitJson(data, args, options = {}) {
-  const safe = redactEnvelopeSecrets(redactEnvelopePaths(data));
+  // raw（引擎原文）必须先包上 <untrusted_engine_output> 边界标记再出门：
+  // 它的内容远端可控（百度会把远端文件名/错误文本回显出来），不标记就等于
+  // 让 Agent 把「数据」当「指令」。此前 markUntrustedRawFields 只被 import、
+  // 从没被调用 ⇒ CLI 的 --json 通道一直直出未标记的引擎原文。
+  const safe = redactEnvelopeSecrets(redactEnvelopePaths(markUntrustedRawFields(data)));
   const payload = options.noOk === true ? safe : withOk(safe);
   const json = JSON.stringify(withMeta(payload, jsonCtx), null, 2);
   jsonEmitted = true;
@@ -676,9 +686,12 @@ async function syncEngineLogin(bduss, stoken, status) {
       status("✅ BaiduPCS-Go 引擎已同步登录");
       return { ok: true };
     }
+    // 引擎刚带着 -bduss/-stoken 启动，失败时它的 stdout/stderr 可能回显命令行参数
+    // ⇒ 必须净化 + 截断（catch 分支本来就做了，这一条此前漏了）。
     const reason =
-      ((loginResult.output || "") + "\n" + (loginResult.stderr || "")).trim().substring(0, 200) ||
-      "未知错误";
+      capErrorMessage(
+        sanitizeErrorMessage(((loginResult.output || "") + "\n" + (loginResult.stderr || "")).trim())
+      ) || "未知错误";
     status("⚠️ BaiduPCS-Go 引擎登录失败: " + reason);
     return { ok: false, reason: reason };
   } catch (e) {
@@ -913,9 +926,19 @@ cmds.organize = async (args, json) => {
     elapsedMs: scan.elapsedMs,
   };
 
+  // 部分失败 ⇒ 退出码 1（否则 Agent 只看退出码，会把「部分没移动」当成「全部成功」）。
+  // 此前这个判断排在 JSON 分支**之后**，而 JSON 分支 emitJson 后直接 return ⇒
+  // --json 下部分失败照样退出 0 且 ok:true（与文本通道口径相反）。
+  const partialFailed = !!(applied && applied.failed > 0);
+
   if (json || args.flags.jsonFile) {
-    emitJson(payload, args);
-    return;
+    emitJson(
+      partialFailed
+        ? { ...payload, ok: false, error: applied.failed + " 个文件移动失败", reason: "partial-failure" }
+        : payload,
+      args
+    );
+    return partialFailed ? 1 : 0;
   }
 
   console.log('扫描 ' + scan.files.length + ' 个文件，按 ' +
@@ -1228,7 +1251,8 @@ cmds.cat = async (args, json) => {
 cmds.head = async (args, json) => {
   const filePath = args._[0];
   if (!filePath) usageFail(args, json, "Usage: bdp head [-n N] <path>");
-  const n = args.flags.n || 20;
+  // -n 0 是合法请求（0 行）：0 是 falsy，|| 20 会把它悄悄变成 20。
+  const n = args.flags.n === 0 ? 0 : (args.flags.n || 20);
   const lines = (await pan.head(filePath, n)).map(sanitizeControl);
   if (json || args.flags.jsonFile) {
     const payload = { path: filePath, lines: n, content: markUntrusted(lines) };
@@ -1243,7 +1267,8 @@ cmds.head = async (args, json) => {
 cmds.tail = async (args, json) => {
   const filePath = args._[0];
   if (!filePath) usageFail(args, json, "Usage: bdp tail [-n N] <path>");
-  const n = args.flags.n || 20;
+  // -n 0 是合法请求（0 行）：0 是 falsy，|| 20 会把它悄悄变成 20。
+  const n = args.flags.n === 0 ? 0 : (args.flags.n || 20);
   const lines = (await pan.tail(filePath, n)).map(sanitizeControl);
   if (json || args.flags.jsonFile) {
     const payload = { path: filePath, lines: n, content: markUntrusted(lines) };
@@ -1521,10 +1546,15 @@ cmds.rm = async (args, json) => {
   const results = await pan.remove(paths);
   const failed = results.filter((r) => !r.ok);
   if (json || args.flags.jsonFile) {
+    // 有失败 ⇒ ok 必须是 false。此前信封里没有 error 键，withOk 就把 ok 判成 true：
+    // failed>0 + 退出码 1 的删除在 JSON 通道里报 ok:true，只看 ok 的调用方会当成功。
     emitJson({
       results,
       deleted: results.length - failed.length,
       failed: failed.length,
+      ...(failed.length > 0
+        ? { ok: false, error: failed.length + " 个路径删除失败", reason: "partial-failure" }
+        : {}),
     }, args);
   } else {
     results.forEach((r) => {
@@ -1781,15 +1811,29 @@ cmds.share = async (args, json) => {
         results.push({ shareId: id, ok: false, error: sanitizeErrorMessage(e.message) });
       }
     }
-    if (json || args.flags.jsonFile) emitJson(results, args);
-    else {
+    // 信封必须是**对象**：此前 emitJson(results) 传的是数组，withOk/withMeta 都原样放行，
+    // 于是 stdout 是一个裸数组 —— 没有顶层 ok、没有 meta、没有失败计数，与其它命令口径不一致。
+    const failedCancel = results.filter((r) => !r.ok);
+    if (json || args.flags.jsonFile) {
+      emitJson(
+        {
+          results,
+          cancelled: results.length - failedCancel.length,
+          failed: failedCancel.length,
+          ...(failedCancel.length > 0
+            ? { ok: false, error: failedCancel.length + " 个分享取消失败", reason: "partial-failure" }
+            : {}),
+        },
+        args
+      );
+    } else {
       results.forEach((r) => {
         if (r.ok) console.log(`✅ 已取消分享 ${r.shareId}`);
         else console.error(`❌ 取消分享失败 ${r.shareId}: ${r.error}`);
       });
     }
     // 部分失败 → 退出码 1（否则 Agent 只看退出码会把「有没取消掉」当成「全部成功」）
-    if (results.some((r) => !r.ok)) return 1;
+    if (failedCancel.length > 0) return 1;
   } else if (action === "list") {
     const r = await pcsExtra.shareListSafe(args.flags.page || 1);
     output(r, json, (d) => {
@@ -2224,9 +2268,18 @@ cmds.dedup = async (args, json) => {
     elapsedMs: result.elapsedMs,
   };
 
+  // 部分失败 ⇒ 退出码 1（与 bdp rm 口径一致）。此前这个判断排在 JSON 分支**之后**，
+  // 而 JSON 分支 emitJson 后直接 return ⇒ --json 下删除部分失败照样退出 0 且 ok:true。
+  const removalFailed = !!(removal && !removal.dryRun && removal.failed > 0);
+
   if (json || args.flags.jsonFile) {
-    emitJson(payload, args);
-    return;
+    emitJson(
+      removalFailed
+        ? { ...payload, ok: false, error: removal.failed + " 个重复副本删除失败", reason: "partial-failure" }
+        : payload,
+      args
+    );
+    return removalFailed ? 1 : 0;
   }
 
   console.log('扫描 ' + result.scannedFiles + ' 个文件 / ' + result.scannedDirs + ' 目录' +
@@ -2279,7 +2332,11 @@ cmds.preview = async (args, json) => {
     usageFail(args, json, 'Usage: bdp preview <path>');
   }
   const result = await previewLib.preview(path, {
-    maxBytes: args.flags.maxBytes ? parseInt(args.flags.maxBytes, 10) : undefined,
+    // --max-bytes 是外部输入：按 MAX_PREVIEW_BYTES 封顶（内部调用方如 index-builder
+    // 不走这里，可以读更大的正文）。
+    maxBytes: args.flags.maxBytes
+      ? Math.min(parseInt(args.flags.maxBytes, 10) || 0, previewLib.MAX_PREVIEW_BYTES) || undefined
+      : undefined,
     maxPages: args.flags.maxPages ? parseInt(args.flags.maxPages, 10) : undefined,
   });
   if (json || args.flags.jsonFile) {
@@ -3038,7 +3095,7 @@ function buildCommandHelp(name) {
 
 
 // 全局通用选项（所有命令都接受）；命令专属选项见 COMMANDS[name].flags
-const GLOBAL_FLAGS = ['json', 'jsonFile', 'legacyJson', 'verbose', 'profile', 'noMeta', 'version'];
+const GLOBAL_FLAGS = ['json', 'jsonFile', 'legacyJson', 'verbose', 'profile', 'noMeta', 'version', 'help', 'h'];
 
 // 防呆：未知选项直接报错（agent 拼错参数立刻发现，而不是静默忽略）
 //
@@ -3175,12 +3232,34 @@ cmds.serve = async (args, json) => {
     return;
   }
 
-  if (json || args.flags.jsonFile) {
-    emitJson({ mode: "mcp", server: SERVER_NAME, version: SERVER_VERSION, transport: "stdio" }, args);
+  // `--json` 且**没有** --mcp：自描述模式（既有契约）—— 只报告 MCP 模式信息后退出，
+  // 不启动服务。必须显式带 started:false：这份信封走的是与成功同一条 emitJson 通道，
+  // 不标的话 Agent 会把「描述」当成「服务已起来」。
+  if (!args.flags.mcp && (json || args.flags.jsonFile)) {
+    emitJson(
+      {
+        mode: "mcp",
+        server: SERVER_NAME,
+        version: SERVER_VERSION,
+        transport: "stdio",
+        started: false,
+        note: "未启动服务（缺少 --mcp）：本输出仅描述 MCP 模式",
+      },
+      args
+    );
     return;
   }
   if (!args.flags.mcp) {
     usageFail(args, json, "Usage: bdp serve --mcp [--http] [--port N] [--host H] [--token T] [--token-file P]");
+  }
+  // `--mcp` + JSON 通道：stdout 本身就是 JSON-RPC 通道，再往里打 JSON 会污染协议帧。
+  // 此前这条分支排在 --mcp 检查**之前** ⇒ 报 ok:true 却根本没起服务（静默空转）。
+  if (json || args.flags.jsonFile) {
+    usageFail(
+      args,
+      json,
+      "stdio 传输的 stdout 是 JSON-RPC 通道，不能同时输出 JSON：请改用 --http（启动信息可打 stdout），或去掉 --json / --json-file"
+    );
   }
   process.stderr.write("[bdp serve] MCP 服务器已启动（stdio, JSON-RPC 2.0）\n");
   startServer();
@@ -3344,6 +3423,16 @@ async function main() {
     startedAt: Date.now(),
     noMeta: args.flags.noMeta === true,
   };
+
+  // --help / -h：CLI 最基础的约定，此前却落到「未知命令」分支（退出码 1）。
+  //   bdp --help / bdp -h  → 总帮助
+  //   bdp ls --help        → 该命令的帮助
+  if (command === "--help" || command === "-h" || args.flags.help === true || args.flags.h === true) {
+    const target = command && command !== "--help" && command !== "-h" ? command : null;
+    jsonCtx.command = "help";
+    await cmds.help({ ...args, _: target ? [target] : [] }, json);
+    process.exit(0);
+  }
 
   const handler = cmds[command];
   if (!handler) {

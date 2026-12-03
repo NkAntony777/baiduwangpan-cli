@@ -51,6 +51,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# ── 编码归一：把控制台钉成 UTF-8 ─────────────────────────────────────
+# 中文 Windows 控制台代码页是 936(GBK)：Write-Host 的中文会以 GBK 字节落地，
+# 调用方（Agent / 回归测试 / CI 日志）按 UTF-8 读就全是乱码，[一致]/[已同步]
+# 这类标记也匹配不上。失败（如无控制台）不影响主流程。
+try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { }
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
 # ── 路径解析（不写死本机路径，便于公开仓与跨机使用）────────────────────
 #    源仓 = 本脚本所在目录的上一级；全局副本 = %APPDATA%\npm\node_modules\baiduwangpan-cli
 $SourceRoot = (Split-Path -Parent $PSScriptRoot)

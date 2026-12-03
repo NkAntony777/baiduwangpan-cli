@@ -73,7 +73,8 @@
   与 `test/fixtures/fake-truth-preload.js`（可按环境变量编排的假引擎 / 假 web 夹具，全程不触网、不碰真实网盘）。
 - **修复前红、修复后绿**：对同一份新测试暂存源码改动后跑 → 21 条里 **20 条红**（1 条通过）；恢复改动后 **21 条全绿**。
 - 测试总数 791 → **812**。
-- `baiduwangpan-skill.zip` 已重建（51,144 字节 / 8 个文件；`reference/commands.md` 同步更新了
+- `baiduwangpan-skill.zip` 已重建（51,544 字节 / 8 个文件；`scripts/setup.ps1` 钉住 UTF-8 控制台编码
+  并修掉 4 处非法 `/* */` 注释，`reference/commands.md` 同步更新了
   `ls` 的 size 口径、`index build` 的三种结果、`get` 的失败语义、`put` 的 `savedPath`、`du` 的全失败语义）。
 
 ### ⚠️ 使用须知（复核点名的四条，均非阻塞）

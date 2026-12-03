@@ -10,6 +10,15 @@ param(
 # 只读模式也可以用环境变量打开（与 setup.sh 口径一致）
 $CheckOnly = $CheckOnly -or ($env:BDP_SETUP_CHECK_ONLY -eq '1')
 
+# ── 编码归一：把控制台钉成 UTF-8 ─────────────────────────────────────
+# 中文 Windows 的控制台代码页是 936(GBK)，PowerShell 默认就用它收发原生进程输出：
+#   · 读：`bdp`/`node`/`npm` 输出的是 UTF-8，被按 GBK 解码 ⇒ 含中文的引擎路径被破坏
+#     （实测 D:\...\中医\引擎.exe 解出 3 个错字 ⇒ Test-Path 恒为假 ⇒ 明明装了引擎却报「未检测到」）
+#   · 写：Write-Host 的中文以 GBK 字节落地 ⇒ Agent / 测试按 UTF-8 读全是乱码
+# 必须在任何原生调用之前设置；失败（如无控制台）不影响主流程。
+try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { }
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
 Write-Host "=== baiduwangpan-cli 安装 ===" -ForegroundColor Cyan
 if ($CheckOnly) {
     Write-Host "（只读检测模式：不安装、不改 PATH）" -ForegroundColor DarkGray
@@ -66,7 +75,7 @@ function Test-EngineCandidate([string]$candidate) {
         $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
         if ($cmd) { return @{ Ok = $true; Path = $candidate; Reason = '' } }
     } catch {
-        /* 名字非法 ⇒ 当作找不到 */
+        <# 名字非法 ⇒ 当作找不到 #>
     }
     return @{ Ok = $false; Path = ''; Reason = "PATH 上找不到：$candidate" }
 }
@@ -82,7 +91,7 @@ function Get-InstalledPackageRoots {
         $npmRoot = (& npm root -g 2>$null | Out-String).Trim()
         if ($npmRoot) { [void]$roots.Add($npmRoot) }
     } catch {
-        /* 没装 npm ⇒ 少一个候选而已 */
+        <# 没装 npm ⇒ 少一个候选而已 #>
     }
     try {
         $cmd = Get-Command bdp -ErrorAction SilentlyContinue
@@ -91,7 +100,7 @@ function Get-InstalledPackageRoots {
             if ($shimDir) { [void]$roots.Add((Join-Path $shimDir 'node_modules')) }
         }
     } catch {
-        /* 没装 bdp ⇒ 少一个候选而已 */
+        <# 没装 bdp ⇒ 少一个候选而已 #>
     }
     return @($roots | Select-Object -Unique)
 }
@@ -106,7 +115,7 @@ function Get-EnginePathFromCli {
             $raw = (& node -e "process.stdout.write((require(process.argv[1]).get()||{}).pcsPath||'')" $cfgJs 2>$null | Out-String).Trim()
             if ($raw) { return $raw }
         } catch {
-            /* 这个候选不可用 ⇒ 试下一个 */
+            <# 这个候选不可用 ⇒ 试下一个 #>
         }
     }
     return $null
