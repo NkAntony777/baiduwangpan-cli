@@ -472,13 +472,35 @@ test("B5: --json-file 必须真的写文件（output() 路径此前静默失效�
 
 test("B5: 命令没有 JSON 输出时 --json-file 必须明确报错且退出码非 0", () => {
   const dir = makeTempDir("bdp-audit-cli-cfg-");
-  const out = path.join(dir, "put.json");
-  const r = runCli(["put", "a.txt", "/x", "--dry-run", "--json-file", out], { cfgDir: dir });
+  const out = path.join(dir, "none.json");
+  // 只给了全局开关却没给命令 ⇒ 这条路径没有 JSON 输出
+  const r = runCli(["--json-file", out], { cfgDir: dir });
   assert.notEqual(r.status, 0, "必须非 0 退出（此前静默成功）: " + r.stdout);
   assert.ok(fs.existsSync(out), "错误信封也要写进文件（供 agent 读）");
   const j = JSON.parse(fs.readFileSync(out, "utf-8"));
   assert.equal(j.ok, false);
-  assert.ok(/json-file/.test(j.error), "错误要说清原因: " + j.error);
+  assert.ok(/命令|缺少/.test(j.error), "错误要说清原因: " + j.error);
+});
+
+test("B5b: --dry-run + --json-file 必须产出计划文件（第 25 条统一语义）", () => {
+  const dir = makeTempDir("bdp-audit-cli-cfg-");
+  const out = path.join(dir, "put.json");
+  const r = runCli(["put", "a.txt", "/x", "--dry-run", "--json-file", out], { cfgDir: dir });
+  assert.equal(r.status, 0, "--dry-run 不改远端，退出码应为 0: " + r.stdout + r.stderr);
+  assert.ok(fs.existsSync(out), "计划必须写进 --json-file 指定的文件（此前静默不写）");
+  const j = JSON.parse(fs.readFileSync(out, "utf-8"));
+  assert.equal(j.dryRun, true, "文件里必须是 dry-run 计划");
+  assert.equal(j.remote, "/x");
+});
+
+test("B5c: --version --json-file 不得静默忽略（此前不写文件、退出码仍是 0）", () => {
+  const dir = makeTempDir("bdp-audit-cli-cfg-");
+  const out = path.join(dir, "ver.json");
+  const r = runCli(["--version", "--json-file", out], { cfgDir: dir });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.existsSync(out), "--version --json-file 必须真的写文件（否则 agent 读到空）");
+  const j = JSON.parse(fs.readFileSync(out, "utf-8"));
+  assert.equal(j.version, require("../package.json").version);
 });
 
 // ── B6：参数类错误信封 ─────────────────────────────────────────────
@@ -572,8 +594,15 @@ test("D4: 索引库的本地绝对路径必须脱敏（不得吐出本机目录�
     sqliteOk = false;
   }
   if (!sqliteOk) {
-    // node:sqlite 不可用（Node < 22.13）：上面的源码断言已守住这条约束
-    assert.ok(true);
+    // node:sqlite 不可用（Node < 22.13）：上面的源码断言已守住这条约束，
+    // 但**不能空过**（原先这里是 assert.ok(true) —— 恒真断言，删掉实现也照样绿）。
+    // 这里改为断言「源码里确实存在脱敏调用」—— 至少把这条约束的
+    // **存在性**钉住，而不是让整个用例在低版本 Node 上白跑。
+    const src2 = fs.readFileSync(path.join(__dirname, "..", "bin", "bdp.js"), "utf-8");
+    assert.ok(
+      /redactLocalPaths\(st\.path/.test(src2) && /redactLocalPaths\(r\.indexPath/.test(src2),
+      "node:sqlite 不可用时也必须能看出源码里有脱敏调用（否则本用例等于没跑）"
+    );
     return;
   }
   const dir = makeTempDir("bdp-audit-cli-cfg-");

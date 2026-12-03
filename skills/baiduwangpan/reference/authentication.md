@@ -2,7 +2,7 @@
 
 ## 前置条件
 
-1. 已安装 Node.js 22.5+（推荐 24；`bdp index` / `bdp ask` 依赖内置 `node:sqlite`）
+1. 已安装 Node.js 22.13+（推荐 24；`bdp index` / `bdp ask` 依赖内置 `node:sqlite`）
 2. 已安装 `baiduwangpan-cli`（含自动下载的 BaiduPCS-Go 引擎）
 3. 有百度网盘账号
 4. 本机装有 Chrome 或 Edge 浏览器（用于自动登录，推荐）

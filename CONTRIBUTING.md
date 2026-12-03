@@ -29,7 +29,7 @@ Issue 里最好写清楚：你想解决什么问题、期望的行为、以及�
 
 ## 本地开发环境
 
-- **Node.js ≥ 22.5**（`package.json` 的 `engines` 要求；开发用 24.x 也可以）
+- **Node.js ≥ 22.13**（`package.json` 的 `engines` 要求；开发用 24.x 也可以）
 - **BaiduPCS-Go 引擎**：仓库根目录的 `BaiduPCS-Go.exe`（Windows）/`BaiduPCS-Go`（macOS/Linux）
   就是实际使用的引擎。`npm install` 的 postinstall 会自动下载；
   若网络不通导致引擎缺失，可从 [BaiduPCS-Go](https://github.com/qjfoidnh/BaiduPCS-Go) Releases 手动下载放进仓库根目录。

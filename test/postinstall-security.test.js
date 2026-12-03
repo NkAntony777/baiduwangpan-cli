@@ -102,10 +102,17 @@ test("postinstall: EXPECTED_SHA256 常量存在（每个平台的期望 sha256 �
   }
 });
 
-test("postinstall: 缺少期望 sha256 时返回 missing（安全默认 → 拒绝安装）", () => {
-  const r = postinstall.expectedSha256For("BaiduPCS-Go-v4.0.2-windows-x64.zip", {});
+test("postinstall: 表里没有的资产返回 missing（安全默认 → 拒绝安装）", () => {
+  // 信任根表已填入官方 8 个平台的哈希（第二批第 1 条），
+  // 所以「missing」不再由「表是空的」触发，而是由「这个资产不在表里」触发 ——
+  // 后者才是仍然有效的安全默认（表外的资产无法证明完整性 ⇒ 拒绝安装）。
+  const r = postinstall.expectedSha256For("BaiduPCS-Go-v4.0.2-windows-arm64.zip", {});
   assert.equal(r.sha256, "");
   assert.equal(r.source, "missing");
+  // 表内的资产必须解析出期望值（不再是 missing）
+  const known = postinstall.expectedSha256For("BaiduPCS-Go-v4.0.2-windows-x64.zip", {});
+  assert.notEqual(known.source, "missing", "表内的资产必须有期望值");
+  assert.match(known.sha256, /^[0-9a-f]{64}$/);
 });
 
 test("postinstall: 期望 sha256 可用环境变量注入（平台精确优先于通用）", () => {

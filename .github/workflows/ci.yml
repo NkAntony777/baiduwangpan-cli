@@ -19,7 +19,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.5'
+          node-version: '22.13'
 
       - name: Install dependencies
         run: npm ci
@@ -32,7 +32,14 @@ jobs:
       - name: Unit and regression tests
         run: node --test test/*.test.js
 
-      # postinstall 会联网下载第三方二进制，CI 里必须跳过；
-      # 这里只断言"存在但不在 CI 执行"，避免把下载当成测试的一部分。
-      - name: Postinstall is not exercised in CI
-        run: node -e "console.log('postinstall skipped in CI by design');"
+      # postinstall 的**校验逻辑**必须真的在 CI 里跑一次 —— 但**不能**下载引擎
+      # （postinstall 会联网下载第三方二进制，CI 里必须跳过下载）。
+      # 这里跑的是「不联网的那一半」：EXPECTED_SHA256 信任根表非空、每项都是 64 位 hex、
+      # 资产名集合与 getAssetName() 完全一致 —— 也就是「下载下来的东西能被校验」
+      # 这条不变量的全部前提。
+      - name: Postinstall checksum trust root is verified
+        run: node --test test/postinstall-assets.test.js
+
+      # 断言 package.json 的 engines 与本仓要求的 Node 下限一致（防止两处漂移）。
+      - name: Node engine floor matches package.json
+        run: node -e "const p=require('./package.json');if(p.engines.node!=='>=22.13'){console.error('engines.node 应为 >=22.13，实际 '+p.engines.node);process.exit(1)}console.log('engines.node='+p.engines.node)"

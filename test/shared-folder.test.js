@@ -95,14 +95,53 @@ test("shared paths preserve owner UK and folder FID without converting to number
   const target = "/<share>90071992547409931234-90071992547409935678/资料";
   assert.equal(shared.remotePath(target, true), target);
   for (const p of ["/资料", ROOT + "/../private", ROOT + "/./file", ROOT + "//x", ROOT + "/a\nb", "/<share>0-456"]) {
-    assert.throws(() => shared.remotePath(p, true));
+    // matcher 不能省：这些非法路径必须被**路径校验**拒绝，
+    // 而不是「碰巧抛了任意异常」。
+    assert.throws(
+      () => shared.remotePath(p, true),
+      (err) => {
+        assert.ok(err, "必须有错误对象");
+        assert.match(
+          String(err.message || ""),
+          /路径|path|非法|不允许|只读|共享/i,
+          "应是路径校验失败，实际：" + String(err.message || err)
+        );
+        return true;
+      }
+    );
   }
 });
 
 test("shared IDs reject imprecise numbers and own-folder writes reject shared namespaces", () => {
   assert.equal(shared.id("90071992547409931234"), "90071992547409931234");
-  assert.throws(() => shared.id(9007199254740992));
-  for (const p of ["/", ROOT, "/enjoytogether", "/a/../b"]) assert.throws(() => shared.remotePath(p));
+  // 超出安全整数范围的 ID 必须被拒（否则会被转成 Number 丢精度）。
+  assert.throws(
+    () => shared.id(9007199254740992),
+    (err) => {
+      assert.ok(err, "必须有错误对象");
+      assert.match(
+        String(err.message || ""),
+        /ID|id|数字|精度|字符串/i,
+        "应是 ID 精度校验失败，实际：" + String(err.message || err)
+      );
+      return true;
+    }
+  );
+  // 写操作路径必须落在共享命名空间内 —— 同样要有 matcher。
+  for (const p of ["/", ROOT, "/enjoytogether", "/a/../b"]) {
+    assert.throws(
+      () => shared.remotePath(p),
+      (err) => {
+        assert.ok(err, "必须有错误对象");
+        assert.match(
+          String(err.message || ""),
+          /路径|path|非法|不允许|共享|命名空间/i,
+          "应是共享命名空间校验失败，实际：" + String(err.message || err)
+        );
+        return true;
+      }
+    );
+  }
 });
 
 test("shared write operations require boolean confirmation before network calls", async () => {
@@ -157,7 +196,20 @@ test("shared ls sends the complete virtual path and validates pagination", async
   await shared.ls(ROOT + "/子目录", { page: 2 });
   assert.equal(calls[0].url.searchParams.get("dir"), ROOT + "/子目录");
   assert.equal(calls[0].url.searchParams.get("page"), "2");
-  await assert.rejects(shared.ls(ROOT, { page: -1 }));
+  // matcher 不能省：page=-1 必须被**分页校验**明确拒绝，
+  // 而不是「碰巧以任意错误失败」。
+  await assert.rejects(
+    shared.ls(ROOT, { page: -1 }),
+    (err) => {
+      assert.ok(err, "必须有错误对象");
+      assert.match(
+        String(err.message || ""),
+        /页码|page|分页/i,
+        "应是分页参数校验失败，实际：" + String(err.message || err)
+      );
+      return true;
+    }
+  );
 });
 
 test("members use the owner and folder identity in a form POST", async () => {

@@ -115,6 +115,36 @@ function formatSpeed(bps) {
   return (bps / Math.pow(1024, i)).toFixed(1) + " " + units[i];
 }
 
+// ── bdp 的「用户数据根」与默认落盘目录（第 24 条）────────────────────
+//
+// 为什么要有：`bdp get <远端路径>` 此前不传 -o 时落到 **process.cwd()** ——
+// 在仓根跑一次就把文件丢进工作树里（git status 立刻变脏），换个目录跑结果还不一样。
+//
+// 口径**复用仓库已有的约定**，不另发明新路径：
+//   · lib/index-store.js 的 defaultIndexPath: BDP_HOME || ~/.bdp
+//   · lib/config.js 的 CONFIG_DIR:          BDP_CONFIG_DIR || ~/.bdp
+// 两者都是「~/.bdp」这一家；这里按 BDP_HOME → BDP_CONFIG_DIR → ~/.bdp 的顺序取。
+function bdpDataRoot() {
+  const path = require("path");
+  const os = require("os");
+  return process.env.BDP_HOME || process.env.BDP_CONFIG_DIR || path.join(os.homedir(), ".bdp");
+}
+
+// 下载默认落盘目录：<数据根>/downloads
+function defaultDownloadDir() {
+  const path = require("path");
+  return path.join(bdpDataRoot(), "downloads");
+}
+
+// 建目录（幂等）。失败必须**明确报错** —— 静默失败会让「报告的落地路径」根本不存在。
+function ensureDir(dir) {
+  try {
+    require("fs").mkdirSync(dir, { recursive: true });
+  } catch (e) {
+    throw new Error("无法创建输出目录 " + dir + ": " + ((e && e.message) || e));
+  }
+}
+
 // 当前命令的执行上下文（统一响应信封用）。在 main() 里按实际命令设置。
 let jsonCtx = { command: null, profile: null, startedAt: Date.now(), noMeta: false };
 
@@ -302,6 +332,36 @@ function flagValueError(flag, val, hint) {
   return null;
 }
 
+/**
+ * `config --set <key> <value>` 的取值校验（第 15 条）。
+ *
+ * 口径与 flagValueError 一致，但错误文案要说清「**看起来是选项而不是值**」
+ * 并给出正确用法 —— 用户照着抄就能改对。
+ *
+ * 返回 null 表示合法；否则返回可直接展示给用户的错误信息。
+ */
+function configSetValueError(key, value) {
+  const usage = "用法: bdp config --set <key> <value>（例如 bdp config --set ua \"MyUA\"）";
+  if (key === undefined) {
+    return "--set 需要 <key> 和 <value>（" + usage + "）";
+  }
+  if (String(key).startsWith("-")) {
+    return (
+      "--set 的 key 不能以 - 开头（收到 \"" + key + "\"）：看起来是选项而不是 key。" + usage
+    );
+  }
+  if (value === undefined) {
+    return "--set 需要一个 value（" + usage + "）";
+  }
+  if (String(value).startsWith("-")) {
+    return (
+      "--set 的 value 不能以 - 开头（收到 \"" + value + "\"）：" +
+      "看起来是选项而不是值。" + usage
+    );
+  }
+  return null;
+}
+
 // 选项取值非法 —— 与普通运行时错误区分开（CLI 需要用不同的方式呈现）
 class FlagValueError extends Error {
   constructor(message) {
@@ -313,10 +373,30 @@ class FlagValueError extends Error {
 
 function parseArgs(argv) {
   const opts = { _: [], flags: {} };
+  // 选项名回显表：内部 flag key → 用户**实际输入**的选项名（第 23 条）。
+  //
+  // 为什么需要：内部 key 是短键/驼峰（--path → "p"、--json-file → "jsonFile"），
+  // 直接回显 "--" + key 会说出一个**用户从没输入过**的选项名 ——
+  // 「命令 ls 不支持选项: --p」，而用户输入的是 --path。
+  //
+  // 用 Proxy 在**赋值的那一刻**把当前正在解析的 arg 记下来 ——
+  // 不用给每一条分支都加一行，选项增删时也不会漏记。
+  const spellings = {};
+  let currentArg = "";
+  const flagsProxy = new Proxy({}, {
+    set(target, prop, value) {
+      if (currentArg) spellings[prop] = currentArg;
+      target[prop] = value;
+      return true;
+    },
+  });
+  opts.flags = flagsProxy;
+  opts.flagSpellings = spellings;
   // "--" 之后一律按位置参数处理（如 bdp error -- -3）
   let positionalOnly = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    currentArg = arg; // 记住用户真实输入的选项名（报错回显用）
     if (positionalOnly) { opts._.push(arg); continue; }
     if (arg === "--") { positionalOnly = true; continue; }
     if (arg === "--json") {
@@ -439,7 +519,12 @@ function parseArgs(argv) {
     } else if (arg === "--http") {
       opts.flags.http = true;
     } else if (arg === "--port") {
-      opts.flags.port = parseInt(argv[++i], 10) || 0;
+      // 「没给 --port」与「--port 0」必须能区分（第 16 条）：
+      //   0 = 随机端口（帮助文案一直这么写），缺省 = 固定 8765。
+      // 此前 `parseInt(...) || 0` 把两者压成同一个 0 —— 于是 --port 0 被当成「没给」，
+      // 实现固定用 8765，帮助与实现不一致（且 8765 被占时报「端口冲突」）。
+      const rawPort = argv[++i];
+      opts.flags.port = rawPort === undefined ? undefined : parseInt(rawPort, 10) || 0;
     } else if (arg === "--host") {
       opts.flags.host = argv[++i];
     } else if (arg === "--token") {
@@ -470,8 +555,20 @@ function parseArgs(argv) {
     } else if (arg === "--apply") {
       opts.flags.apply = true;
     } else if (arg === "--set") {
-      opts.flags.set = argv[++i];
-      opts.flags.setValue = argv[++i];
+      // --set <key> <value>：value **必须全面拒绝**以 "-" 开头的取值（第 15 条）。
+      //
+      // 为什么必须全面拒绝（而不是只拦 --json / --json-file / --legacy-json 几个名字）：
+      //   `bdp config --set ua --json` 以前把全局开关当成 value **静默写进了配置**
+      //   （UA 变成 "--json"），而且那个 --json 还被**吃掉**了 —— 命令走了文本通道，
+      //   用户以为拿到了 JSON，实际拿到的是一段散文。
+      //   任何以 "-" 开头的选项都会重演同一出戏（--verbose / --dry-run / 将来新增的开关）。
+      const setKey = argv[++i];
+      const setValue = argv[i + 1];
+      const setErr = configSetValueError(setKey, setValue);
+      if (setErr) throw new FlagValueError(setErr);
+      opts.flags.set = setKey;
+      opts.flags.setValue = setValue;
+      i++;
     } else if (arg === "--show-secrets") {
       opts.flags.showSecrets = true;
     } else if (arg === "--profile" || arg.startsWith("--profile=")) {
@@ -853,6 +950,15 @@ cmds.config = async (args, json) => {
       else console.error("[ERROR] " + msg);
       return 1;
     }
+    // 兜底：value 一律不许以 "-" 开头（第 15 条）——
+    // parseArgs 已拦过一次，这里再挡一道（config 是唯一会写配置的入口）。
+    const valueErr = configSetValueError(key, value);
+    if (valueErr) {
+      const msg = sanitizeErrorMessage(valueErr);
+      if (json || args.flags.jsonFile) emitJson({ error: msg }, args);
+      else console.error("[ERROR] " + msg);
+      return 1;
+    }
     if (config.CONFIG_SECRET_KEYS.includes(key)) {
       const msg = key + " 属于登录态字段，不能用 --set 修改；请用 bdp login（见 reference/authentication.md）";
       if (json || args.flags.jsonFile) emitJson({ error: msg }, args);
@@ -1050,12 +1156,21 @@ cmds.search = async (args, json) => {
 cmds.cat = async (args, json) => {
   const filePath = args._[0];
   if (!filePath) usageFail(args, json, "Usage: bdp cat <path>");
-  const text = await pan.cat(filePath);
+  // 用 catDetailed：JSON 通道必须带上 truncated / totalBytes / readBytes ——
+  // 超过 maxBytes 时正文被截断，Agent 不知道就会把半个文件当完整结果用。
+  const detail = await pan.catDetailed(filePath);
+  const text = detail.content;
   const safe = sanitizeControl(text);
   // --json-file 此前对 cat/head/tail/grep **静默失效**（只看 --json），
   // 文件不会生成、退出码仍是 0 —— Agent 以为读到了结果，其实什么都没拿到。
   if (json || args.flags.jsonFile) {
-    const payload = { path: filePath, content: markUntrusted(safe) };
+    const payload = {
+      path: filePath,
+      content: markUntrusted(safe),
+      truncated: !!detail.truncated,
+      totalBytes: detail.totalBytes,
+      readBytes: detail.readBytes,
+    };
     if (args.flags.jsonFile) { emitJson(payload, args); return; }
     console.log(JSON.stringify(withMeta(withOk(payload), jsonCtx), null, 2));
     jsonEmitted = true;
@@ -1104,12 +1219,18 @@ cmds.grep = async (args, json) => {
   const pattern = args._[0];
   const filePath = args._[1];
   if (!pattern || !filePath) usageFail(args, json, "Usage: bdp grep <pattern> <path>");
+  // grep 读全文时被 maxBytes 截断，Agent 不知道就会把部分结果当完整结果用 ——
+  // 所以 JSON 通道必须带上 truncated / totalBytes / readBytes。
+  // （截断元信息挂在返回的数组对象上，不是数组元素 ⇒ JSON 数组形态不变。）
   const matches = await pan.grep(pattern, filePath, { ignoreCase: args.flags.i });
   if (json || args.flags.jsonFile) {
     const payload = {
       path: filePath,
       pattern,
       matches: matches.map((m) => ({ line: m.line, content: markUntrusted(m.content) })),
+      truncated: !!matches.truncated,
+      totalBytes: matches.totalBytes === undefined ? null : matches.totalBytes,
+      readBytes: matches.readBytes === undefined ? null : matches.readBytes,
     };
     if (args.flags.jsonFile) { emitJson(payload, args); return; }
     console.log(JSON.stringify(withMeta(withOk(payload), jsonCtx), null, 2));
@@ -1117,9 +1238,13 @@ cmds.grep = async (args, json) => {
     return;
   }
   {
+    // ⚠️ 远端正文行是**远端可控**的 —— 直出终端等于让远端文件名里的 ESC/OSC
+    // 劫持终端（清屏 / 改标题 / 写剪贴板）。口径与 cat/head/tail 一致（sanitizeControl）。
+    const showPath = sanitizeControl(filePath);
     matches.forEach((m) => {
-      if (args.flags.number) console.log(`${filePath}:${m.line}:${m.content}`);
-      else console.log(m.content);
+      const content = sanitizeControl(m.content);
+      if (args.flags.number) console.log(`${showPath}:${m.line}:${content}`);
+      else console.log(content);
     });
   }
 };
@@ -1148,17 +1273,43 @@ cmds.get = async (args, json) => {
   const filePath = args._[0];
   if (!filePath) usageFail(args, json, "Usage: bdp get <path> [-o dir] [--resume] [--force] [--progress]");
 
+  // 落盘目录（第 24 条）：默认落在 **bdp 的数据目录**（<数据根>/downloads），
+  // 不再是当前工作目录 —— 在仓根跑一次 bdp get 就把文件丢进工作树里。
+  // -o 目录在**所有**分支里都必须存在：lib/pan.js 只在正常下载分支里 mkdir，
+  // --dry-run 分支与「引擎回退」分支此前都不建 —— 同一份 -o 三种语义。
+  const outDir = args.flags.o ? String(args.flags.o) : defaultDownloadDir();
+  // 护栏：拒绝把下载内容写进凭证/身份类本地文件（第二批第 20 条）。
+  // 落盘名由远端文件名推导（可能与目标目录里的同名文件碰撞），
+  // 而目标目录完全由 -o 指定 —— 若 -o 指向 ~/.bdp/config.json 这类文件，
+  // 下载会**覆盖**它 ⇒ 凭证被网盘内容替换。
+  // 注意：必须在 ensureDir **之前**判 —— 否则「建目录」会先在敏感路径上失败，
+  // 报出来的是 mkdir 的 EEXIST，而不是「这里不能写」。
+  try {
+    require("../lib/guard").assertSafeLocalWrite(outDir);
+  } catch (e) {
+    if (json || args.flags.jsonFile) {
+      emitJson({ error: e.message, reason: e.reason, path: filePath, ok: false }, args);
+    } else {
+      console.error("[ERROR] " + e.message);
+    }
+    return 1;
+  }
+  ensureDir(outDir);
+
   // 群文件路由: `bdp get <gid>:<fs_id>` → gdownload 语义（免转存直下）
   const gmatch = filePath.match(/^(\d+):(\d+)$/);
   if (gmatch) {
-    const opts = { outDir: args.flags.o };
+    const opts = { outDir: outDir };
     if (args.flags.fromUk) opts.fromUk = args.flags.fromUk;
     if (args.flags.msgId) opts.msgId = args.flags.msgId;
     if (args.flags.filename) opts.filename = args.flags.filename;
     if (args.flags.force === true) opts.force = true;
     if (args.flags.dryRun) {
       const info = { path: filePath, groupDownload: true, dryRun: true, note: "群文件下载（免转存，无 size 校验/断点续传）" };
-      emitJson(info, args);
+      // --dry-run 只影响「是否真的改动远端/本地」，**不影响输出通道**（第 25 条）：
+      // 文本通道给一句话，JSON 通道给同一份计划 —— 此前这里无论什么通道都吐 JSON。
+      if (json || args.flags.jsonFile) { emitJson(info, args); return; }
+      console.log("[dry-run] 将下载群文件 " + filePath + " → " + redactLocalPaths(outDir));
       return;
     }
     const info = await group.downloadFile(gmatch[1], gmatch[2], opts);
@@ -1167,7 +1318,7 @@ cmds.get = async (args, json) => {
     return;
   }
 
-  const info = await pan.download(filePath, args.flags.o, {
+  const info = await pan.download(filePath, outDir, {
     resume: args.flags.resume === true,
     force: args.flags.force === true,
     progress: args.flags.progress === true,
@@ -1208,7 +1359,25 @@ cmds.put = async (args, json) => {
   const local = args._[0];
   const remote = args._[1];
   if (!local || !remote) { usageFail(args, json, "用法: bdp put <local> <remote>"); }
+  // 护栏：拒绝上传凭证/身份类本地文件（第二批第 20 条）。
+  // 上传 = 复制到网盘（可被分享、可被别人下载）⇒ 凭证外泄。
+  try {
+    require("../lib/guard").assertSafeLocalUpload(local);
+  } catch (e) {
+    if (json || args.flags.jsonFile) {
+      emitJson({ error: e.message, reason: e.reason, local, remote, ok: false }, args);
+    } else {
+      console.error("[ERROR] " + e.message);
+    }
+    return 1;
+  }
   if (args.flags.dryRun) {
+    // --dry-run 只影响「是否真的改动远端」，**不影响输出通道**（第 25 条）：
+    // --json 与 --json-file 必须拿到**同一份** dry-run 计划。
+    // （此前这里只打印一行文本 —— --json 拿不到 JSON，--json-file 直接报
+    //   「命令 put 不支持 --json-file」，同一命令两条通道语义完全相反。）
+    const payload = { local: local, remote: remote, dryRun: true, action: "upload" };
+    if (json || args.flags.jsonFile) { emitJson(payload, args); return; }
     console.log(`[dry-run] 将上传 ${local} → ${remote}`);
     return;
   }
@@ -1253,6 +1422,20 @@ cmds.rm = async (args, json) => {
   const paths = args._;
   if (paths.length === 0) {
     usageFail(args, json, "Usage: bdp rm <path> [path2 ...] [--yes]");
+  }
+  // 护栏：拒绝删网盘根目录（第二批第 20 条）。
+  // 删根不是「删一个目录」—— 它让整个网盘在当前账号视图里空掉，且无法撤销。
+  for (const p of paths) {
+    try {
+      require("../lib/guard").assertNotRootRemotePath(p);
+    } catch (e) {
+      if (json || args.flags.jsonFile) {
+        emitJson({ error: e.message, reason: e.reason, path: p }, args);
+      } else {
+        console.error("[ERROR] " + e.message);
+      }
+      return 1;
+    }
   }
   if (args.flags.dryRun) {
     if (json || args.flags.jsonFile) {
@@ -1328,7 +1511,8 @@ cmds.du = async (args, json) => {
     emitJson(result, args);
     return;
   }
-  console.log(formatSize(result.size) + "  " + result.path + "  (" + result.files + " 文件 / " + result.dirs + " 子目录" +
+  // 远端路径是**远端可控**的 —— 必须过 sanitizeControl（与 cat/head/tail 同口径）
+  console.log(formatSize(result.size) + "  " + sanitizeControl(result.path) + "  (" + result.files + " 文件 / " + result.dirs + " 子目录" +
     (result.truncated ? " / 仅显示前" + (args.flags.top || 15) + "项" : "") +
     (result.failed ? " / " + result.failed + " 目录读取失败" : "") +
     "  " + (result.elapsedMs / 1000).toFixed(1) + "s)");
@@ -1337,7 +1521,7 @@ cmds.du = async (args, json) => {
   }
   console.log("");
   result.children.forEach((c) => {
-    console.log("  " + formatSize(c.size).padStart(10) + "  " + c.path +
+    console.log("  " + formatSize(c.size).padStart(10) + "  " + sanitizeControl(c.path) +
       (c.capped ? "  [深度封顶]" : "") + (c.partial && !c.capped ? "  [子树未扫全]" : ""));
   });
 };
@@ -1583,7 +1767,8 @@ cmds.groups = async (args, json) => {
   output(groups, json, (list) => {
     console.log(`${list.length} groups:\n`);
     list.forEach((g, i) => {
-      console.log(`  [${i}] ${g.name}  (gid: ${g.gid})`);
+      // 群名是**远端可控**的 —— 必须过 sanitizeControl
+      console.log(`  [${i}] ${sanitizeControl(g.name)}  (gid: ${g.gid})`);
     });
   });
 };
@@ -1595,7 +1780,8 @@ cmds.gshares = async (args, json) => {
   output(shares, json, (list) => {
     console.log(`${list.length} shares in group ${gid}:\n`);
     list.forEach((s, i) => {
-      console.log(`  [${i}] ${s.name} ${s.isDir ? "[DIR]" : ""}  ${formatSize(s.size)}  fs_id:${s.fsId}`);
+      // 群分享名是**远端可控**的 —— 必须过 sanitizeControl
+      console.log(`  [${i}] ${sanitizeControl(s.name)} ${s.isDir ? "[DIR]" : ""}  ${formatSize(s.size)}  fs_id:${s.fsId}`);
       console.log(`      shared by: ${s.fromUser}  msg_id:${s.msgId}`);
     });
   });
@@ -1640,7 +1826,8 @@ cmds.gls = async (args, json) => {
     console.log(`${result.files.length} items${result.hasMore ? " (has more — use --page)" : ""}:\n`);
     result.files.forEach((f) => {
       const dir = f.isDir ? "[DIR] " : "      ";
-      console.log(`  ${dir}${f.name}  ${formatSize(f.size)}  fs_id:${f.fsId}`);
+      // 群文件名是**远端可控**的 —— 必须过 sanitizeControl
+      console.log(`  ${dir}${sanitizeControl(f.name)}  ${formatSize(f.size)}  fs_id:${f.fsId}`);
     });
   }
 };
@@ -1666,7 +1853,8 @@ cmds.gtree = async (args, json) => {
     console.log(`${result.tree.length} nodes (depth ${result.depth}, ${result.failed.length} failed${result.truncated ? ", truncated" : ""}):\n`);
     result.tree.forEach((n) => {
       const dir = n.isDir ? "[DIR] " : "      ";
-      console.log(`  ${dir}${n.path || n.name}  ${formatSize(n.size)}  fs_id:${n.fsId}`);
+      // 群文件路径/名是**远端可控**的 —— 必须过 sanitizeControl
+      console.log(`  ${dir}${sanitizeControl(n.path || n.name)}  ${formatSize(n.size)}  fs_id:${n.fsId}`);
     });
   }
 };
@@ -1769,7 +1957,8 @@ cmds.gsearch = async (args, json) => {
     console.log(`${result.returned} matches for "${keyword}"${result.hasMore ? " (has more — use --page " + (result.nextPage || "?") + ")" : ""}:\n`);
     result.results.forEach((r) => {
       const dir = r.isDir ? "[DIR] " : "      ";
-      console.log(`  ${dir}${r.path || r.name}  ${formatSize(r.size)}  fs_id:${r.fsId}`);
+      // 群文件路径/名是**远端可控**的 —— 必须过 sanitizeControl
+      console.log(`  ${dir}${sanitizeControl(r.path || r.name)}  ${formatSize(r.size)}  fs_id:${r.fsId}`);
     });
     if (result.timedOut) {
       console.error(`⚠️  搜索超时（${Math.round(opts.timeoutMs / 1000)}s），已返回部分结果（complete:false, partial:true）。重跑或增大 --timeout / 用 --all-results 不限时`);
@@ -2364,7 +2553,7 @@ const COMMANDS = {
     flags: ["o", "resume", "force", "progress", "noVerifySize", "dryRun", "concurrency", "fromUk", "msgId", "filename"],
     note: "路径为 <gid>:<fs_id> 时自动走群文件直下（免转存）",
     options: [
-      "-o <dir>         输出目录（默认当前目录）",
+      "-o <dir>         输出目录（默认 <数据目录>/downloads）",
       "--resume         断点续传（存在部分文件时自动）",
       "--force          覆盖重下",
       "--progress       实时进度 + 速度",
@@ -2644,7 +2833,7 @@ const COMMANDS = {
     options: [
       "--mcp             启动 MCP 服务器",
       "--http            用 HTTP 传输（独立进程/远程 agent 接入）",
-      "--port <N>        监听端口（默认 8765，0=随机）",
+      "--port <N>        监听端口（默认 8765，0=随机端口，由系统分配）",
       "--host <H>        监听地址（默认 127.0.0.1，仅本机）",
       "--token <T>       指定访问令牌（默认随机生成）",
       "--token-file <P>  把令牌写入文件（权限 600）",
@@ -2737,10 +2926,18 @@ function buildCommandHelp(name) {
 const GLOBAL_FLAGS = ['json', 'jsonFile', 'legacyJson', 'verbose', 'profile', 'noMeta', 'version'];
 
 // 防呆：未知选项直接报错（agent 拼错参数立刻发现，而不是静默忽略）
-function validateFlags(command, flags, cmdMeta) {
+//
+// ⚠️ 回显的必须是**用户真实输入**的选项名（第 23 条）：
+//   内部 flag key 是短键/驼峰（--path → "p"、--json-file → "jsonFile"），
+//   直接回显 "--" + key 会说出一个**用户从没输入过**的选项名
+//   （「命令 ls 不支持选项: --p」—— 用户输入的是 --path）。
+// spellings 来自 parseArgs 记下的「key → 用户输入的写法」。
+function validateFlags(command, flags, cmdMeta, spellings) {
   if (!cmdMeta) return [];
   const allowed = new Set(GLOBAL_FLAGS.concat(cmdMeta.flags || []));
-  return Object.keys(flags).filter((f) => f !== "" && !allowed.has(f));
+  return Object.keys(flags)
+    .filter((f) => f !== "" && !allowed.has(f))
+    .map((f) => (spellings && spellings[f]) || "--" + f);
 }
 
 const HELP = buildHelp();
@@ -2789,7 +2986,11 @@ cmds.serve = async (args, json) => {
   // HTTP 传输：独立进程 / 远程 agent 接入
   if (args.flags.http) {
     const host = args.flags.host || "127.0.0.1";
-    const port = parseInt(args.flags.port, 10) || 8765;
+    // --port 0 = **随机端口**（由 OS 分配一个空闲端口）—— 帮助文案一直这么写，
+    // 实现此前却固定用 8765：端口被占时报「端口冲突」，文案与实现对不上（第 16 条）。
+    // 实际端口取 startHttpServer 的返回值（srv.port 就是 OS 分配的端口）。
+    const requestedPort = args.flags.port;
+    const port = requestedPort === undefined ? 8765 : requestedPort;
     let token = args.flags.token;
     const tokenFile = args.flags.tokenFile;
     if (!token && tokenFile) {
@@ -2970,7 +3171,16 @@ async function main() {
 
   // bdp --version：此前版本号只能从 `bdp help --json` 里刨
   if (command === "--version" || command === "-v" || args.flags.version) {
-    console.log(require("../package.json").version);
+    // JSON 通道也要给版本号 —— 此前这里直接 console.log 后 exit(0)，
+    // 于是 `bdp --version --json-file out` **静默忽略**了 --json-file：
+    // 文件不生成、退出码仍是 0 ⇒ Agent 以为读到了版本，其实什么都没有。
+    // 与「命令没有 JSON 输出时 --json-file 必须明确报错」是同一类缺口。
+    const ver = require("../package.json").version;
+    if (json || args.flags.jsonFile) {
+      emitJson({ version: ver }, args);
+    } else {
+      console.log(ver);
+    }
     process.exit(0);
   }
 
@@ -3043,10 +3253,10 @@ async function main() {
   }
 
   // 防呆：未知选项立即报错（避免 agent 拼错参数被静默忽略）
-  const unknownFlags = validateFlags(command, args.flags, COMMANDS[command]);
+  const unknownFlags = validateFlags(command, args.flags, COMMANDS[command], args.flagSpellings);
   if (unknownFlags.length > 0) {
     const msg =
-      "命令 " + command + " 不支持选项: --" + unknownFlags.join(", --") +
+      "命令 " + command + " 不支持选项: " + unknownFlags.join(", ") +
       "（bdp help " + command + " 查看合法选项）";
     if (json || args.flags.jsonFile) emitJson({ error: msg, ok: false }, args);
     else console.error("[ERROR] " + msg);

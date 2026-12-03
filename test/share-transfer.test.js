@@ -49,7 +49,20 @@ test("transfer: reject foreign hosts, enterprise URLs, credentials and file sele
     "https://user:pass@pan.baidu.com/s/1Example", "https://pan.baidu.com:8443/s/1Example",
     "https://pan.baidu.com/enterprise/share?pwd=abcd", URL + "#list/path=/subdir",
     URL + "?path=/subdir", URL + "\n", "https://pan.baidu.com/s/1../bad", "file:///s/1Example"]) {
-    assert.throws(() => planTransfer(input, "abcd"));
+    // matcher 不能省：这些输入必须被**链接校验**拒绝，
+    // 而不是「碰巧抛了任意异常」（含 TypeError 之类无关错误）。
+    assert.throws(
+      () => planTransfer(input, "abcd"),
+      (err) => {
+        assert.ok(err, "必须有错误对象");
+        assert.match(
+          String(err.message || ""),
+          /链接|URL|分享|host|域名|pwd|提取码|路径|不支持|非法/i,
+          "应是分享链接校验失败，实际：" + String(err.message || err)
+        );
+        return true;
+      }
+    );
   }
 });
 

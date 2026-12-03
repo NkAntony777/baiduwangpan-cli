@@ -7,7 +7,7 @@
 专为 AI Agent 设计的百度网盘命令行工具
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22.13-brightgreen)](https://nodejs.org)
 [![npm version](https://img.shields.io/npm/v/baiduwangpan-cli)](https://www.npmjs.com/package/baiduwangpan-cli)
 [![npm downloads](https://img.shields.io/npm/dm/baiduwangpan-cli)](https://www.npmjs.com/package/baiduwangpan-cli)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)]()
@@ -90,11 +90,22 @@ npm install -g baiduwangpan-cli
 > 所以 postinstall **必须**先拿到官方 release 的 sha256 才会下载；拿不到就**拒绝自动安装**
 > 并打印补值指引（不阻断 `npm install`，包本身仍可用，只是没有引擎）。
 >
+> **信任根已内置**：`scripts/postinstall.js` 的 `EXPECTED_SHA256` 写死了官方 release
+> v4.0.2 的 **8 个平台资产哈希**（windows-x64/x86、darwin-osx-amd64/arm64、
+> linux-amd64/arm64/386、freebsd-amd64），来源三重交叉核对一致：
+> ① 从官方 release 下载后本地实算；② 同址**二次独立下载**重算（8/8 逐位相同）；
+> ③ 官方 release 页自己公示的 digest（8/8 与 ① 一致）。
+> 资产名由 `SUPPORTED_TARGETS` 矩阵驱动（`getAssetName()` 从它取值），
+> 因此「表里的 key」与「实际下载的名字」不可能对不上。
+>
+> 表外的平台（如 windows-arm64）属于**无法证明完整性** ⇒ 按安全默认拒绝自动安装。
+> 若要装它，可临时注入官方哈希（hex 为 64 位小写）：
+>
 > ```bash
-> # 下载官方 zip 后算一次，填进 scripts/postinstall.js 的 EXPECTED_SHA256，
-> # 或安装时用环境变量注入（hex 为 64 位小写）：
+> # 通用注入（本次安装生效）
 > BDP_PCS_SHA256=<hex> npm install -g baiduwangpan-cli
-> # 也可按平台精确注入：BDP_PCS_SHA256_BAIDUPCS_GO_V4_0_2_WINDOWS_X64_ZIP=<hex>
+> # 平台精确注入
+> BDP_PCS_SHA256_BAIDUPCS_GO_V4_0_2_WINDOWS_ARM64_ZIP=<hex> npm install -g baiduwangpan-cli
 > ```
 >
 > 注意**不要**填镜像站算出来的值——那样等于把信任根交给镜像；必须是官方 release 原始产物的 sha256。
@@ -109,7 +120,7 @@ npm install        # postinstall 在拿到 sha256 时自动下载引擎，否则
 npm link           # 全局注册 bdp 命令
 ```
 
-> **依赖**: Node.js 22.5+（推荐 24；`bdp index` / `bdp ask` 依赖内置 `node:sqlite`）和 `curl`（已在 Windows 10+ / macOS / 大多数 Linux 预装）
+> **依赖**: Node.js 22.13+（推荐 24；`bdp index` / `bdp ask` 依赖内置 `node:sqlite`）和 `curl`（已在 Windows 10+ / macOS / 大多数 Linux 预装）
 
 ### 2. 配置认证
 
@@ -178,7 +189,7 @@ bdp gdownload 539478953581833690 954615608563687 -o ./downloads
 | **md5 反混淆** | 百度返回的 md5 是混淆值 —— 同一内容在不同路径返回值不同，不解密就无法去重。算法移植自 BaiduPCS-Go 源码 |
 | **编码自动识别** | UTF-8 / GBK / Big5 自动判别，中文古籍不再乱码，grep 不再静默漏检 |
 | **二进制守卫** | PDF/zip/图片/音视频不再被当文本读取，直接报错并提示改用 `bdp get` |
-| **Node 版本要求** | 需要 **>= 22.5**（`bdp index` / `bdp ask` 依赖内置 `node:sqlite`） |
+| **Node 版本要求** | 需要 **>= 22.13**（`bdp index` / `bdp ask` 依赖内置 `node:sqlite`） |
 
 ### 并发与事件循环
 
@@ -637,11 +648,12 @@ skills/baiduwangpan/
 **是无认证的公开 CORS 代理**，任何人都能让它返回任意内容 —— 而下载到的二进制会被
 spawn 并携带你的 BDUSS/STOKEN。所以：
 
-- 期望 sha256 写死在 `scripts/postinstall.js` 的 `EXPECTED_SHA256`（信任根）；
+- 期望 sha256 写死在 `scripts/postinstall.js` 的 `EXPECTED_SHA256`（信任根，**已内置 8 个平台**）；
 - **镜像只是加速渠道**，它的产物同样要过同一个校验；
-- **期望值缺失 = 拒绝安装**（安全默认），校验不通过立即删除文件并中止，绝不复制到包根。
+- **期望值缺失 = 拒绝安装**（安全默认），校验不通过立即删除文件并中止，绝不复制到包根；
+- 资产名由 `SUPPORTED_TARGETS` 矩阵驱动 —— 表里的 key 与 `getAssetName()` 产出的名字**不可能对不上**。
 
-补值 / 临时注入：
+临时注入（表外的平台，或自建镜像）：
 
 ```bash
 # 官方 release 下载后算 sha256（Windows 用 certutil -hashfile <zip> SHA256）
@@ -677,6 +689,33 @@ BDP_PCS_SHA256_BAIDUPCS_GO_V4_0_2_WINDOWS_X64_ZIP=<64位hex> npm install   # 平
   > 否则手动登录后所有引擎类命令（ls/search/get/put/mv/rm…）都会因「引擎未登录」而失败。
   > 因此上面的残余风险**同样适用于手动登录**：凭证会短暂出现在引擎子进程的 argv 里。
 
+#### 已知残余风险：登录时凭证会短暂出现在引擎子进程 argv（上游限制，本仓无法消除）
+
+这是**上游引擎的限制**，不是本 CLI 的选择：`BaiduPCS-Go v4.0.2` 的 `login` 子命令
+只接受 `-bduss=` / `-stoken=` 形式的**命令行参数**（已核对 `login --help`：
+仅 `--username/--password/--bduss/--ptoken/--stoken/--cookies` 六种入参，
+**没有** stdin、环境变量或 config 路径入口）。引擎因此**不接受**通过 stdin/env
+传凭证 —— 本仓无法把这条路径改成无痕。
+
+| 触发方式 | 凭证出现在 argv 的时间窗 | 说明 |
+|:--|:--|:--|
+| `bdp login`（浏览器扫码） | 引擎 `login` 子进程存活期间（通常几百毫秒） | 扫码拿到的凭证要写进引擎自己的账号态 |
+| `bdp login --bduss … --stoken …`（手动） | 同上 | **手动登录同样走引擎 `login`** ⇒ 同样会短暂出现在 argv 里 |
+
+**缓解措施**（本仓能做的都做了）：
+
+1. **只在登录命令里出现** —— 凭证只在 `bdp login` 这一条命令的子进程 argv 里存在；
+   日常所有网络请求走 stdin 通道（`curl --config -`），argv 里只剩 `--config -`。
+2. **超时即退** —— 引擎登录子进程超时压到 **30s**；登录成功后引擎自己把账号态
+   持久化到 `pcs_config.json`，后续命令**不再携带凭证**。
+3. **别在共享机器上登录** —— 多用户机器上，进程列表对同机用户可见；
+   若机器不共享，请在**自己的**机器上完成一次 `bdp login`。
+4. **自查手段** —— 怀疑时用系统进程列表工具（Windows: `tasklist /v`、
+   Linux/macOS: `ps auxww | grep BaiduPCS-Go`）确认没有残留的引擎进程。
+
+> 现状：**这是已知且未消除的风险**（上游限制）。本仓不做「假装没有」的表述 ——
+> 既没有把 argv 换成 stdin 的能力（引擎不支持），也不隐瞒这条路径。
+
 ### 4) 文件权限
 
 `~/.bdp/config.json`、令牌文件、`--json-file` 产物、群会话缓存都按 0600 写。
@@ -687,6 +726,41 @@ BDP_PCS_SHA256_BAIDUPCS_GO_V4_0_2_WINDOWS_X64_ZIP=<64位hex> npm install   # 平
 配置文件是「写临时文件 → rename」的原子写，**rename 不会带 ACL** —— 所以收紧动作
 发生在**临时文件**上（rename 后 ACL 一并带过去），并且每次写入后都会按文件身份
 （inode + mtime + size）重新核对：**同进程里第二次写配置也不会退回继承态**。
+
+### 5) 破坏性操作的护栏
+
+| 操作 | 护栏 | 为什么 |
+|:--|:--|:--|
+| `bdp rm /` | **拒绝删网盘根目录** | 删根不是「删一个目录」—— 它让整个网盘在当前账号视图里空掉，且无法撤销 |
+| `bdp put <本地文件>` | **拒绝上传凭证/身份类文件**（`config.json`、`.env`、`.npmrc`、`id_rsa`、`.git-credentials` …） | 上传 = 复制到**可被分享**的网盘，等于凭证外泄 |
+| `bdp get -o <本地路径>` | **拒绝写入凭证/身份类路径** | 下载会覆盖它 ⇒ 凭证被网盘内容替换 |
+| MCP `bdp_move` | 必须传 `confirm=true`（布尔） | 移动会让源路径消失（不等同拷贝） |
+| 用户正则（`--regex` / regex 模式） | 拦「嵌套量词」正则（`(.+)+` / `(a*)*`）与超长正则 | 灾难性回溯（ReDoS）匹配失败时耗时指数级，能把进程卡死 |
+
+护栏的判定口径集中在 `lib/guard.js`（库与 CLI 共用），不散落在各命令里。
+
+### 6) 账号隔离
+
+| 状态 | 隔离方式 |
+|:--|:--|
+| 引擎配置目录 | 每个 profile 一个独立目录（第一批） |
+| 浏览器 Chrome profile | 每个 profile 一个独立目录（第二批） |
+| 本地索引库 | 每个 profile 一个独立 `<数据根>/index/<profile>.db`（第二批） |
+
+> 索引隔离的理由与前两条相同：索引里存的是**某个账号**的网盘文件路径与正文，
+> 两个账号共用一份索引 = 用 A 账号的目录回答 B 账号的查询（并把 A 的正文带进 B 的会话）。
+
+### 7) 目录环境变量
+
+| 变量 | 含义 | 缺省 |
+|:--|:--|:--|
+| `BDP_CONFIG_DIR` | **配置**目录（`config.json` / `engine/` / `browser-profiles/`） | `~/.bdp` |
+| `BDP_HOME` | **数据根**（索引等派生数据落这里） | `BDP_CONFIG_DIR` → `~/.bdp` |
+| `BDP_CACHE_DIR` | **缓存**目录 | `<数据根>/cache` |
+
+> 一句话：**BDP_CONFIG_DIR 指「配置」，BDP_HOME 指「数据」，BDP_CACHE_DIR 指「缓存」**。
+> 设了 `BDP_HOME` 会把配置与缓存一起带走（此前三者各管各的，
+> 「把 BDP_HOME 指到 D 盘」并不能把缓存带走）。
 
 ## 🤝 致谢
 

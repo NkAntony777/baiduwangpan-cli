@@ -219,7 +219,7 @@ bdp organize [path] --by type --apply --yes   # 执行（真实移动网盘文�
 v1.9.0 起，每条命令的 `--json` 输出都会**追加**一个 `meta` 字段（只追加，不改任何既有字段）：
 
 ```json
-"meta": { "command": "ls", "version": "1.14.0", "profile": null, "elapsedMs": 42 }
+"meta": { "command": "ls", "version": "1.15.0", "profile": null, "elapsedMs": 42 }
 ```
 
 | 字段 | 含义 |
@@ -428,7 +428,7 @@ bdp ask <查询> [--limit N] [-p dir] [--ext ext]
   trigram 又要求查询词 ≥3 字。本工具建索引时把中文切成**二元组**再交给 unicode61，
   实测两字查询也能命中
 - **增量**：md5 + size 未变的文件跳过，重复 build 只更新变化文件
-- 索引默认存 `~/.bdp/index/default.db`
+- 索引默认存 `~/.bdp/index/<profile>.db` —— **按 profile 隔离**（两个账号不共用一份索引库；未激活 profile 时用 `default.db`）
 - `--no-extract` 只索引文件名与路径（秒级完成，搜不到正文但能搜到文件）
 - `--include` / `--exclude` 按路径关键词限定范围（建议先用它缩小范围）
 
@@ -663,7 +663,7 @@ bdp error --list --json     # 列出全部已知错误码
   "error": "文件或目录不存在",
   "errno": 31066,
   "errorCode": { "code": 31066, "name": "FILE_NOT_FOUND", "severity": "user-error", "retryable": false, "action": "…" },
-  "meta": { "command": "ls", "version": "1.14.0", "profile": null, "elapsedMs": 12 }
+  "meta": { "command": "ls", "version": "1.15.0", "profile": null, "elapsedMs": 12 }
 }
 ```
 

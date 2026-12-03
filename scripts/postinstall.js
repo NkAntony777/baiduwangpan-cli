@@ -72,19 +72,25 @@ const MIRRORS = [
 // 注意：**不要**把哈希值填成镜像站算出来的值 —— 那样等于把信任根交给了镜像。
 // 必须是官方 release 原始产物的 sha256。
 const EXPECTED_SHA256 = {
-  // 形如："BaiduPCS-Go-v4.0.2-windows-x64.zip": "<64 位 hex>"
+  // ── 官方 release v4.0.2 的 8 个平台资产哈希（信任根）─────────────
   //
-  // 各平台资产名由 getAssetName() 生成：
-  //   BaiduPCS-Go-v4.0.2-windows-x64.zip
-  //   BaiduPCS-Go-v4.0.2-windows-x86.zip
-  //   BaiduPCS-Go-v4.0.2-darwin-osx-amd64.zip
-  //   BaiduPCS-Go-v4.0.2-darwin-osx-arm64.zip
-  //   BaiduPCS-Go-v4.0.2-linux-amd64.zip
-  //   BaiduPCS-Go-v4.0.2-linux-arm64.zip
-  //   BaiduPCS-Go-v4.0.2-linux-386.zip
-  //   BaiduPCS-Go-v4.0.2-freebsd-amd64.zip
+  // 来源（三个来源互相独立，结论一致）：
+  //   ① 从官方 release 下载 zip 后本地实算 sha256：
+  //      https://github.com/qjfoidnh/BaiduPCS-Go/releases/download/v4.0.2/<资产名>
+  //   ② 同址**二次独立下载**重算 —— 8/8 与第一次逐位相同（排除传输偶然损坏）。
+  //   ③ 官方 release 页自己公示的 digest（GitHub 计算）—— 8/8 与 ① 完全一致：
+  //      https://github.com/qjfoidnh/BaiduPCS-Go/releases/tag/v4.0.2
   //
-  // 空表 = 未配置 = 拒绝自动安装（安全默认，见 main()）。
+  // 资产名必须与 getAssetName() 生成的名字**逐字相同**（含大小写与连字符），
+  // 否则下面的表就是死表。test/postinstall-assets.test.js 会把这条不变量钉住。
+  "BaiduPCS-Go-v4.0.2-windows-x64.zip": "ce72b3155a710b7c4a2b15611c3aebd11a057d7cccf0529e7703bdde04f0aa30",
+  "BaiduPCS-Go-v4.0.2-windows-x86.zip": "cd9eae3d3251a211382a199b0ad98855fe749a987558a6e7650bd7c536c9ee42",
+  "BaiduPCS-Go-v4.0.2-darwin-osx-amd64.zip": "0f002388aa944f18eeb0e2285f35463429070c78459c32b34210d59fd17be58c",
+  "BaiduPCS-Go-v4.0.2-darwin-osx-arm64.zip": "1d9b6f9f05c264a1345c198d12d612837838cea13640d3a10d1bed077068fef6",
+  "BaiduPCS-Go-v4.0.2-linux-amd64.zip": "b5f51388b510433668ca22fa5a1cb8840fb4d9725c5edc830554645010a62339",
+  "BaiduPCS-Go-v4.0.2-linux-arm64.zip": "d3568749f6475f9409b2d395466fa495133ca97f0582dbb15649a7074ed0b7fc",
+  "BaiduPCS-Go-v4.0.2-linux-386.zip": "e7013d513ef9f83a0e685eb2238f2cb58c539f08b9f7c68e3e80370a42999f1b",
+  "BaiduPCS-Go-v4.0.2-freebsd-amd64.zip": "43e410585118f60e43fa6d4769c8cdc272969d0a7c5e6a8f16712e65c87d6ee1",
 };
 
 /** 资产名 → 环境变量 key（精确到平台，避免一个值盖掉所有平台） */
@@ -180,44 +186,65 @@ async function verifyZipIntegrity(zipPath, expectedSha256) {
 
 // ── 平台检测 ────────────────────────────────────────────
 
-function getAssetName() {
-  const platform = os.platform();
-  const arch = os.arch();
+/**
+ * 受支持的 (platform, arch) → 官方资产名 —— **单一事实来源**。
+ *
+ * 为什么要有这张矩阵（而不是像以前那样 switch 拼字符串）：
+ *   EXPECTED_SHA256 表里的 key 必须与实际下载的资产名**逐字相同**，
+ *   否则表就是死表（下载成功 → 校验时找不到期望值 → 拒绝安装）。
+ *   以前两处各写一份（switch 拼名字 vs 手工敲表里的 key），
+ *   改版本号时很容易只改一处 ⇒ 静默变成「永远拒绝安装」。
+ *   现在：矩阵是唯一出处，EXPECTED_SHA256 的 key 由它校验，
+ *   getAssetName() 也只从它取名字 —— 三者不可能对不上。
+ *
+ * 覆盖范围 = 用户已拍板的 8 个平台资产（官方 release v4.0.2 全部 15 个资产里
+ * 的这 8 个；其余如 linux-mips / windows-arm64 暂不纳管，
+ * 因为它们没有列入 EXPECTED_SHA256 的信任根 ⇒ 属于「无法证明完整性」的平台，
+ * 按安全默认拒绝自动安装，而不是下载一份无法校验的可执行文件）。
+ */
+const SUPPORTED_TARGETS = [
+  { platform: "win32", arch: "x64", assetName: "BaiduPCS-Go-v4.0.2-windows-x64.zip" },
+  { platform: "win32", arch: "ia32", assetName: "BaiduPCS-Go-v4.0.2-windows-x86.zip" },
+  { platform: "darwin", arch: "x64", assetName: "BaiduPCS-Go-v4.0.2-darwin-osx-amd64.zip" },
+  { platform: "darwin", arch: "arm64", assetName: "BaiduPCS-Go-v4.0.2-darwin-osx-arm64.zip" },
+  { platform: "linux", arch: "x64", assetName: "BaiduPCS-Go-v4.0.2-linux-amd64.zip" },
+  { platform: "linux", arch: "arm64", assetName: "BaiduPCS-Go-v4.0.2-linux-arm64.zip" },
+  { platform: "linux", arch: "ia32", assetName: "BaiduPCS-Go-v4.0.2-linux-386.zip" },
+  { platform: "freebsd", arch: "x64", assetName: "BaiduPCS-Go-v4.0.2-freebsd-amd64.zip" },
+];
 
-  let osName, archName;
+/** 把 os.arch() 归一到矩阵里用的 arch 口径（x32/arm → ia32；aarch64 → arm64）。 */
+function normalizeArch(arch) {
+  const a = String(arch || "").toLowerCase();
+  if (a === "aarch64") return "arm64";
+  if (a === "x32" || a === "arm") return "ia32";
+  return a;
+}
 
-  switch (platform) {
-    case "win32": osName = "windows"; break;
-    case "darwin": osName = "darwin-osx"; break;
-    case "linux": osName = "linux"; break;
-    case "freebsd": osName = "freebsd"; break;
-    default: throw new Error(`Unsupported platform: ${platform}`);
+/**
+ * 取当前（或指定）平台对应的官方资产名。
+ * @param {{platform?:string, arch?:string}} [opts] 仅测试用；缺省取本机平台
+ * @returns {{assetName:string, osName:string, archName:string, platform:string, arch:string}}
+ */
+function getAssetName(opts) {
+  const o = opts || {};
+  const platform = String(o.platform || os.platform()).toLowerCase();
+  const arch = normalizeArch(o.arch || os.arch());
+
+  const hit = SUPPORTED_TARGETS.find((t) => t.platform === platform && t.arch === arch);
+  if (!hit) {
+    throw new Error(
+      `Unsupported platform/arch: ${platform}/${arch}` +
+        `（bdp 支持的官方引擎资产：${SUPPORTED_TARGETS.map((t) => t.platform + "/" + t.arch).join(", ")}）`
+    );
   }
-
-  switch (arch) {
-    case "x64":
-      archName = osName === "windows" ? "x64" : "amd64";
-      break;
-    case "arm64":
-    case "aarch64":
-      archName = "arm64";
-      break;
-    case "ia32":
-    case "x32":
-    case "arm":
-      archName = (osName === "windows") ? "x86" : "386";
-      break;
-    case "mips":
-      archName = (osName === "linux") ? "mips" : arch;
-      break;
-    case "mipsel":
-      archName = (osName === "linux") ? "mipsle" : arch;
-      break;
-    default:
-      throw new Error(`Unsupported arch: ${arch}`);
-  }
-
-  return { assetName: `BaiduPCS-Go-${VERSION}-${osName}-${archName}.zip`, osName, archName };
+  return {
+    assetName: hit.assetName,
+    osName: hit.platform,
+    archName: hit.arch,
+    platform: platform,
+    arch: arch,
+  };
 }
 
 function getBinaryName() {
@@ -311,14 +338,16 @@ function download(url, dest, timeout = 60000) {
  * 完整性校验在**这里之外**做（main 里，下载成功之后）：
  * 镜像只是加速渠道，它返回的字节同样要过 sha256 校验才能用。
  */
-async function downloadWithMirrors(assetName, dest) {
+async function downloadWithMirrors(assetName, dest, options) {
+  const opts = options || {};
   const errors = [];
+  const timeoutMs = opts.timeoutMs || downloadTimeoutMs(opts.env);
   for (let i = 0; i < MIRRORS.length; i++) {
     const url = MIRRORS[i](assetName);
     const label = i === MIRRORS.length - 1 ? "GitHub" : new URL(MIRRORS[i]("x")).hostname;
     process.stdout.write(`  bdp: trying ${label}...`);
     try {
-      await download(url, dest, 90000);
+      await download(url, dest, timeoutMs);
       console.log(" OK");
       return { ok: true, url, label };
     } catch (e) {
@@ -331,6 +360,13 @@ async function downloadWithMirrors(assetName, dest) {
       // GitHub DNS 污染提示
       if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT/i.test(msg) && label === "GitHub") {
         console.log("  bdp:   （GitHub 解析失败——大陆网络常见 DNS 污染，前面的镜像通常可用）");
+      }
+      // 超时要说清是「超时」而不是笼统的失败，并告诉用户怎么调（审计第 2 条）
+      if (/^timeout$/i.test(msg)) {
+        console.log(
+          "  bdp:   （下载超时：本次上限 " + Math.round(timeoutMs / 1000) +
+            "s。慢网络可用 BDP_PCS_DOWNLOAD_TIMEOUT_MS=180000 npm install 放宽）"
+        );
       }
     }
   }
@@ -490,25 +526,90 @@ function findExistingBinary(binName) {
   return null;
 }
 
+/**
+ * 读已安装引擎的版本号（跑一次 `--version`）。
+ *
+ * 为什么要读版本（审计第 2 条）：
+ *   以前 postinstall 看到「已有 BaiduPCS-Go」就**无条件跳过** ——
+ *   不管它是 v3.x 还是别的什么版本。CLI 侧按 v4.0.2 的行为写死
+ *   （分享转存、离线下载等接口在老版本上会失败），于是用户拿到的是
+ *   一个「装上了但用不了」的引擎，且没有任何提示。
+ *
+ * @returns {{ok:boolean, version:string|null, raw:string}} ok=false 表示读不到版本
+ */
+function detectEngineVersion(binPath, options) {
+  const opts = options || {};
+  const args = Array.isArray(opts.args) ? opts.args : ["--version"];
+  try {
+    const r = spawnSync(binPath, args, {
+      encoding: "utf-8",
+      timeout: opts.timeoutMs || 15000,
+      windowsHide: true,
+    });
+    const raw = String((r && r.stdout) || "") + String((r && r.stderr) || "");
+    // 形如 "BaiduPCS-Go version v4.0.2"
+    const m = raw.match(/version\s+v?(\d+(?:\.\d+)*)/i);
+    if (!m) return { ok: false, version: null, raw: raw.trim() };
+    return { ok: true, version: m[1], raw: raw.trim() };
+  } catch {
+    return { ok: false, version: null, raw: "" };
+  }
+}
+
+/**
+ * 下载总超时（毫秒）—— **可配置**，默认 90s。
+ *
+ * 为什么可配置（审计第 2 条）：
+ *   大陆网络下镜像站有时要 1-2 分钟才起效，固定 90s 会让慢网络用户
+ *   直接失败，且提示只有一句 "timeout"，看不出是「超时」还是「源挂了」。
+ *
+ * 环境变量：BDP_PCS_DOWNLOAD_TIMEOUT_MS（正整数，毫秒）。
+ */
+function downloadTimeoutMs(env) {
+  const e = env || process.env;
+  const n = parseInt(e.BDP_PCS_DOWNLOAD_TIMEOUT_MS, 10);
+  if (Number.isFinite(n) && n > 0) return n;
+  return 90000;
+}
+
 async function main() {
   const binName = getBinaryName();
   const binPath = path.join(PKG_ROOT, binName);
 
-  // 已存在则跳过；版本子目录里的二进制提升到固定路径（CLI 固定路径优先，且不依赖版本号）
+  // 已存在则**先校验版本**（审计第 2 条）：老版本要升级，不能一律跳过。
+  // 版本子目录里的二进制提升到固定路径（CLI 固定路径优先，且不依赖版本号）。
   const existing = findExistingBinary(binName);
   if (existing) {
+    const ver = detectEngineVersion(existing.path);
+    const wanted = String(VERSION).replace(/^v/, "");
+    const current = ver.ok ? String(ver.version).replace(/^v/, "") : "";
+    const upToDate = ver.ok && current === wanted;
+    if (upToDate) {
+      if (existing.versioned) {
+        try {
+          fs.copyFileSync(existing.path, binPath);
+          if (os.platform() !== "win32") { try { fs.chmodSync(binPath, 0o755); } catch {} }
+          console.log(`  bdp: ✅ BaiduPCS-Go promoted from ${path.basename(path.dirname(existing.path))} to fixed path.`);
+        } catch (e) {
+          console.log(`  bdp: ⚠️  版本子目录已发现但提升失败: ${e.message}`);
+        }
+      } else {
+        console.log(`  bdp: BaiduPCS-Go already exists (v${current}), skipping.`);
+      }
+      return;
+    }
+    // 版本不对（或读不到版本）→ 继续往下走安装流程，覆盖升级。
+    console.log(
+      `  bdp: ⚠️  已安装的 BaiduPCS-Go 版本是 ${current || "未知"}（期望 v${wanted}），将升级。`
+    );
     if (existing.versioned) {
       try {
         fs.copyFileSync(existing.path, binPath);
         if (os.platform() !== "win32") { try { fs.chmodSync(binPath, 0o755); } catch {} }
-        console.log(`  bdp: ✅ BaiduPCS-Go promoted from ${path.basename(path.dirname(existing.path))} to fixed path.`);
-      } catch (e) {
-        console.log(`  bdp: ⚠️  版本子目录已发现但提升失败: ${e.message}`);
+      } catch {
+        /* 提升失败不致命：下面的解压会直接写到固定路径 */
       }
-    } else {
-      console.log("  bdp: BaiduPCS-Go already exists, skipping.");
     }
-    return;
   }
 
   const { assetName } = getAssetName();
@@ -613,6 +714,7 @@ module.exports = {
   MIRRORS,
   REPO,
   VERSION,
+  SUPPORTED_TARGETS,
   assetEnvKey,
   expectedSha256For,
   normalizeSha256,
@@ -620,6 +722,8 @@ module.exports = {
   verifyZipIntegrity,
   getAssetName,
   getBinaryName,
+  detectEngineVersion,
+  downloadTimeoutMs,
   extractZip,
   extractZipPureNode,
   resolveInside,

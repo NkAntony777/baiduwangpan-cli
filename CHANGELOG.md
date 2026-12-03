@@ -4,6 +4,118 @@
 
 -----
 
+## 未发布 — 2026-12-03（第二批审核缺陷修复：健壮性 + 卫生 + 发布面）
+
+> 主题：**第二批 28 条缺陷**（发布面 / 健壮性 / 卫生 / 正确性 / 安全护栏）。
+> 每条都配了「修复前红、修复后绿」的回归测试。
+
+### 🔒 安全与护栏
+
+- **postinstall 的 sha256 信任根表是空的**（`scripts/postinstall.js`）：`EXPECTED_SHA256`
+  没有任何值 ⇒ 期望值缺失 = 拒绝安装 ⇒ **自动安装永远不成立**。
+  现在填入官方 release v4.0.2 的 **8 个平台资产哈希**，来源三重交叉核对一致：
+  ① 从官方 release 下载后本地实算 sha256；② 同址**二次独立下载**重算（8/8 逐位相同）；
+  ③ 官方 release 页自己公示的 digest（8/8 与 ① 一致）。
+  同时把资产名收敛到 `SUPPORTED_TARGETS` 矩阵（`getAssetName()` 由它驱动）——
+  此前「拼名字」与「敲表 key」是两处独立写法，改版本号只改一处就会静默变成「永远拒绝安装」。
+- **postinstall 看到已有引擎就无条件跳过**（`scripts/postinstall.js`）：不校验版本，
+  旧版引擎（CLI 按 v4.0.2 行为写死）会让用户拿到「装上了但用不了」的引擎，且无任何提示。
+  现在读 `BaiduPCS-Go --version`，版本不符时走升级流程；读不到版本时也升级（保守）。
+- **下载超时写死 90s**（`scripts/postinstall.js`）：慢网络用户直接失败，且提示只有一句
+  "timeout"，看不出是超时还是源挂了。现在可用 `BDP_PCS_DOWNLOAD_TIMEOUT_MS` 配置，
+  超时时明确打印上限与放宽方法。
+- **`bdp rm /`（删网盘根目录）没有任何护栏**（`bin/bdp.js`）：一条命令让整个网盘在当前账号视图里空掉。
+  现在拒绝删根，并说清为什么。
+- **`bdp put` 可把凭证文件传上云端、`bdp get` 可覆盖本地凭证文件**（`bin/bdp.js`）：
+  `~/.bdp/config.json`、`.env`、`.npmrc`、`id_rsa` 等属凭证/身份类文件，
+  上传 = 复制到可被分享的网盘，下载覆盖 = 凭证被替换。现在两条路都拒绝。
+- **MCP `bdp_move` 无需确认**（`lib/mcp.js`）：移动会让源路径消失（不等同拷贝），
+  但它此前是唯一没有确认闸门的写操作。现在必须传 `confirm=true`（布尔，字符串不算）。
+- **用户正则直接交给 `RegExp`**（`lib/name-match.js`）：`(.+)+` 这类嵌套量词正则
+  匹配失败时回溯是指数级的 —— 能把 CLI/MCP 进程卡死（ReDoS）。
+  现在经 `lib/guard.js` 的 `safeUserRegExp` 检查：拦嵌套量词、拦超长正则、拦语法错误。
+
+### 🧱 健壮性
+
+- **PDF / ZIP 解压炸弹**（`lib/pdf.js` / `lib/preview.js`）：`inflateSync` 没传 `maxOutputLength`，
+  恶意 PDF 内嵌的 deflate 流能膨胀到无限大；ZIP 成员读取对 `compSize` 也无上限。
+  现在统一用 zip 侧的 64MB 上限（一处定义、多处使用），超限**抛错**而不是静默截断。
+- **`decodeXmlEntities` 是空操作**（`lib/preview.js`）：把 `&lt;` 之类替换成字符自身。
+  现在真正解码 5 个命名实体，且**只解码一遍**（`&amp;lt;` 只得字面 `&lt;`，不会被二次解码）。
+- **`gtree --concurrency` 算了没用**（`lib/group.js`）：整层 `Promise.all` 一次并发所有子项。
+  现在真正按并发限流（concurrency=1 时严格串行）。
+- **空文件读出会 416**（`lib/pan.js`）：0 字节文件仍发 `Range: bytes=0-1048575` ⇒ 远端回 416。
+  现在 0 字节文件不发 Range；`cat`/`grep`/`peek`/`preview` 统一处理。
+- **超过 1MB 的截断没有任何标记**（`lib/pan.js`）：`cat`/`grep` 静默截断，返回值与输出里
+  都没有「这是截断」与「原始多大」的信息 —— Agent 以为读到的是完整文件。
+  现在输出 `truncated` 标记与原始字节数。
+- **`tail -n` 多出一个空行**（`lib/pan.js`）：以换行结尾的文件 `tail -n 2` 返回 `["l3", ""]`。
+  现在返回的行数**恰好等于** n。
+- **`du --depth` 按网盘根算绝对深度**（`lib/pan.js`）：与 dedup/index 扫描的相对深度口径不一致。
+  现在改为相对深度（从传入目录起算）。
+- **`cache clear` 递归删整个缓存目录**（`lib/group.js`）：连带删掉用户放在那里的无关文件，
+  且只按 `.json` 后缀识别自己的条目。现在只删本模块写进去的条目（专属文件名标识）。
+- **gid / from_uk / msg_id 未编码直接拼 URL**（`lib/group.js` / `lib/mcp.js`）：
+  现在先做字符集校验（RFC 3986 unreserved）再 `encodeURIComponent`，非法值触网前即报错。
+- **多 profile 浏览器登录共用同一个 Chrome profile**（`lib/browser-login.js`）：
+  第二个账号可能读到第一个账号的 cookie（账号串味）。现在每个 profile 一个独立目录，
+  且调试端口被占用时**换端口重试**（上限 5 次）。
+- **多 profile 浏览器登录的目录选择**（`lib/browser-login.js`）：旧目录 `~/.bdp/browser-profile`
+  刻意**不迁移**（它可能装着别的账号的 cookie，复制过去等于把串味 bug 固化）；
+  代价是老用户升级后要重跑一次浏览器登录。
+
+### 🎯 正确性
+
+- **一次瞬时抽取失败被永久记成「已索引」**（`lib/index-store.js` / `lib/index-builder.js`）：
+  增量构建靠 md5 判「内容没变」⇒ 一次网络抖动造成的抽取失败会被记成已索引，
+  此后每次增量都跳过 ⇒ 该文件的正文**永远补不上**。
+  现在落库 `extract_ok` 标记，抽取失败的条目强制重试直到抽成功。
+- **`index prune` 忽略 `scan.partial`**（`lib/index-builder.js`）：列举失败的目录下仍在的条目
+  会被误删（扫描不全 ≠ 已删除）。现在 partial 时**不删任何条目**，并把原因报出来。
+- **`ask -p /med` 命中 `/medical/…`**（`lib/index-store.js`）：目录前缀没落在路径分段边界上。
+  现在按边界匹配（前缀本身或其下子路径才算命中）。
+- **技能脚本读的是「已脱敏的 pcsPath」**（`skills/baiduwangpan/scripts/setup.ps1` / `setup.sh`）：
+  脱敏占位符 `<local-path>` 让存在性判断恒为假 ⇒ 恒报「未检测到引擎」，检测逻辑从未生效。
+  现在改从**真实**来源取引擎路径（复用 CLI 自己的解析逻辑），并显式跳过脱敏占位符。
+
+### 🧹 卫生与发布面
+
+- **版本号不一致**：package.json 是 1.14.0，注释/CHANGELOG 是 1.15.0。
+  现在统一到 **1.15.0**（package.json / package-lock.json 根条目 / README / CHANGELOG /
+  SKILL.md 与 reference 文档 / 注释），skill zip 已重建。
+- **Node 版本下限不一致**：CI 用 22.5、package.json `engines` 也是 22.5。
+  现在统一为 **>= 22.13**（CI 的 `node-version` 与 `engines` 同步），README / CONTRIBUTING /
+  SKILL 文档里的版本说明一并更新。
+- **CI 里「postinstall 没被执行」那一步只是打印一句话**（`.github/workflows/ci.yml`）：
+  现在真的跑一次 postinstall 的**校验逻辑**（信任根表非空 / 每项 64 位 hex /
+  资产名集合与 `getAssetName()` 一致），并加断言 engines 与 Node 下限一致。
+- **`BDP_HOME` 与 `BDP_CONFIG_DIR` 语义互相打架**（`lib/paths.js` 新增）：
+  此前三个环境变量各管一块 ——「把 BDP_HOME 指到 D 盘」并不能把缓存带走。
+  现在口径统一：**BDP_CONFIG_DIR（配置）> BDP_HOME（数据根）> ~/.bdp**，
+  缓存落在数据根下；所有模块（含脱敏读配置的路径）共用同一套解析。
+- **仓库卫生**（`.gitignore`）：`.worktrees/` 只登记在本机 `.git/info/exclude`（别人 clone 下来无效）、
+  `.wt/` 根本没排除。现在都写进 `.gitignore`（提交进仓库，任何机器生效），
+  skill zip 作为「要发布的产物」显式放行。
+- **10 处弱断言**（测试自身）：1 处恒真（`assert.ok(true)`）、6 处 `assert.rejects/throws`
+  没有 matcher（任意失败都算通过）、若干 matcher 恒真。现在全部补成有意义的断言，
+  并加**自动闸门**：仓库里再出现恒真断言 / 无 matcher 的 rejects 立即红。
+
+### 🧪 测试
+
+- 新增 `test/audit-batch2-a.test.js`（14 条）：PDF/ZIP 解压上限 + XML 实体解码。
+- 新增 `test/audit-batch2-b.test.js`（9 条）：gtree 并发限流 + cache clear 只删自己的条目 + gid 编码。
+- 新增 `test/audit-batch2-c.test.js`（10 条）：浏览器 profile 隔离 + 端口重试。
+- 新增 `test/audit-batch2-d.test.js`（16 条）：技能脚本引擎检测 + 全局同步清单。
+- 新增 `test/audit-batch2-e.test.js`（CLI 层：终端净化 / config --set / serve --port / get 落盘 / dry-run 语义）。
+- 新增 `test/audit-batch2-f.test.js`（库层：du 深度 / 截断标记 / 空文件 / tail 行数）。
+- 新增 `test/audit-batch2-main.test.js`（17 条）：索引两处正确性 + ask 前缀 + 环境变量口径 +
+  安全护栏 + 弱断言闸门 + README 残余风险。
+- 新增 `test/postinstall-assets.test.js`（8 条）：EXPECTED_SHA256 信任根表与资产名一致性。
+- 测试总数 643 → **763**。
+- `baiduwangpan-skill.zip` 已重建（49,827 字节 / 8 个文件；SKILL.md 与 reference 文档同步更新）。
+
+---
+
 ## 未发布 — 2026-12-03（第一批审核缺陷修复）
 
 > 主题：**两份审核报告合并去重后的第一批 28 条缺陷**（A1-A3 / B1-B9 / C1-C10 / D1-D4 / E1-E2）。

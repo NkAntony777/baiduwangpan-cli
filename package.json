@@ -1,6 +1,6 @@
 {
   "name": "baiduwangpan-cli",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "description": "百度网盘 CLI — 全盘读写 · 免下载读取文件内容 · 群聊文件浏览 (Agent 友好)",
   "main": "lib/index.js",
   "bin": {
@@ -14,7 +14,7 @@
     "postinstall": "node scripts/postinstall.js"
   },
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.13"
   },
   "dependencies": {
     "ws": "^8.18.0"
