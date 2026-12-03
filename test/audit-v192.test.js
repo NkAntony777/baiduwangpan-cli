@@ -29,6 +29,20 @@ function cliRun(args) {
   });
 }
 
+// --profile 现在只接受**已存在**的 profile：拼错名字必须报错，
+// 不能静默建出一个空 profile 并激活它（那会让所有命令都还在用全局账号）。
+// 下面几条用例验的是**选项位置解析**，所以先把要用的 profile 建好。
+function seedProfile(dir, name) {
+  const file = path.join(dir, "config.json");
+  let cfg = {};
+  try {
+    cfg = JSON.parse(fs.readFileSync(file, "utf-8"));
+  } catch {}
+  if (!cfg.profiles || typeof cfg.profiles !== "object") cfg.profiles = {};
+  if (!cfg.profiles[name]) cfg.profiles[name] = {};
+  fs.writeFileSync(file, JSON.stringify(cfg, null, 2), "utf-8");
+}
+
 // ── 审核发现 1：错误码查表被宽松正则误伤 ──────────────────────
 test("lookup: 只接受 errno=NNN 形态，不再从任意字符串抽数字", () => {
   assert.equal(errorCodes.lookup("abc31066"), null, "abc31066 不该命中");
@@ -130,6 +144,7 @@ test("CLI: 裸跑 bdp 仍然是「打印帮助 + 退出 0」", () => {
 
 // ── 审核发现 4：带值全局选项的前置换 ───────────────────────────
 test("CLI: --profile 可以跟在布尔开关之后", () => {
+  seedProfile(CFG_DIR, "t1");
   const r = cliRun(["--json", "--profile", "t1", "error", "-3"]);
   assert.equal(r.status, 0, r.stderr);
   const j = JSON.parse(r.stdout);
@@ -137,6 +152,7 @@ test("CLI: --profile 可以跟在布尔开关之后", () => {
 });
 
 test("CLI: --profile 仍然可以放在最前面", () => {
+  seedProfile(CFG_DIR, "t2");
   const r = cliRun(["--profile", "t2", "--json", "error", "-3"]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).name, "SHARE_API_REJECTED");
@@ -273,8 +289,18 @@ test("CLI: --profile 后面跟选项名时报错，且不建出垃圾 profile", 
         "不应建出名为 --json 的 profile"
       );
     }
-    // 合法用法仍然可用
+    // 合法用法仍然可用（profile 必须**已存在** —— 拼错名字要报错）
+    seedProfile(localCfg, "good");
     assert.equal(run(["--json", "--profile", "good", "error", "-3"]).status, 0);
+    // 不存在的 profile → 报错退出 1，且**不建号、不激活**
+    const miss = run(["--json", "--profile", "typo-name", "error", "-3"]);
+    assert.equal(miss.status, 1, "不存在的 profile 必须报错退出");
+    const missCfg = JSON.parse(fs.readFileSync(path.join(localCfg, "config.json"), "utf-8"));
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(missCfg.profiles || {}, "typo-name"),
+      false,
+      "拼错的 profile 名不得被建出来"
+    );
   } finally {
     fs.rmSync(localCfg, { recursive: true, force: true });
   }

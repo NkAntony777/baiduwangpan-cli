@@ -118,28 +118,42 @@ function formatSpeed(bps) {
 // 当前命令的执行上下文（统一响应信封用）。在 main() 里按实际命令设置。
 let jsonCtx = { command: null, profile: null, startedAt: Date.now(), noMeta: false };
 
-// 信封里「确实是本机绝对路径」的字段名白名单。
+// 信封里「确实是本机绝对路径」的字段名白名单 + 统一脱敏出口放在
+// lib/sanitize.js —— **CLI 与 MCP 共用同一份**。
 // 只脱敏这些键 —— `path` 在 pan/group 的返回里是**网盘路径**，脱敏它就等于毁数据。
-const ENVELOPE_LOCAL_PATH_KEYS = new Set([
-  "localPath", "configFile", "pcsPath", "cacheDir", "browserProfile",
-]);
+//
+// 为什么要有这道统一出口：同一条命令的 JSON 分支此前调 `redactLocalPaths`，
+// 文本分支却直接打印 `info.path` / `dir` —— 同一份数据两个口径，
+// 于是「--json 里看不到用户名，屏幕上却看得到」（lib/sanitize.js 明确把
+// 「Windows 路径带用户名」列为脱敏动机）。
+const { redactEnvelopePaths, ENVELOPE_LOCAL_PATH_KEYS } = require("../lib/sanitize");
+
+// 本次 CLI 调用解析出来的参数（main() 里赋值）。
+// output() 需要它来判断 --json-file：此前 output() 只看 jsonFlag（--json），
+// 于是 17 条走 output() 的命令的 --json-file **静默失效**
+// （成功路径不写文件、退出码仍是 0），而失败路径（走 emitJson）反而会写文件 ——
+// 成功与失败的语义完全反了。
+let cliArgs = null;
+
+// 本次调用是否已经产出过 JSON —— 用于「这条命令不支持 --json-file」的判定。
+let jsonEmitted = false;
+
+// 信封里必须掩码的**凭证键**（值级脱敏的兜底）。
+// 掩码口径与 whoami / login / config / profile list 一致（"***set***"）。
+// 单独做一层兜底的意义：将来某条命令把凭证塞进信封时，**默认**就是安全的。
+const ENVELOPE_SECRET_KEYS = new Set(["bduss", "stoken", "cookie"]);
 
 /**
- * 把信封里的本地绝对路径统一脱敏。
- *
- * 为什么要有这道统一出口：同一条命令的 JSON 分支此前调 `redactLocalPaths`，
- * 文本分支却直接打印 `info.path` / `dir` —— 同一份数据两个口径，
- * 于是「--json 里看不到用户名，屏幕上却看得到」（lib/sanitize.js 明确把
- * 「Windows 路径带用户名」列为脱敏动机）。
- *
- * 无变化时**原样返回同一个对象**（不复制），避免给大结果集平添一遍深拷贝。
+ * 把信封里的凭证键统一掩码。
+ * allowSecrets=true 时放行 —— 只有 `bdp config --show-secrets` 显式要求原值。
  */
-function redactEnvelopePaths(value, depth = 0) {
+function redactEnvelopeSecrets(value, depth = 0, allowSecrets = false) {
+  if (allowSecrets) return value;
   if (depth > 8 || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
     let changed = false;
     const arr = value.map((v) => {
-      const nv = redactEnvelopePaths(v, depth + 1);
+      const nv = redactEnvelopeSecrets(v, depth + 1, allowSecrets);
       if (nv !== v) changed = true;
       return nv;
     });
@@ -149,11 +163,11 @@ function redactEnvelopePaths(value, depth = 0) {
   const out = {};
   for (const [k, v] of Object.entries(value)) {
     let nv = v;
-    if (ENVELOPE_LOCAL_PATH_KEYS.has(k) && typeof v === "string") {
-      const r = redactLocalPaths(v);
-      if (r !== v) { nv = r; changed = true; }
+    if (ENVELOPE_SECRET_KEYS.has(k) && typeof v === "string" && v !== "") {
+      nv = "***set***";
+      changed = true;
     } else {
-      nv = redactEnvelopePaths(v, depth + 1);
+      nv = redactEnvelopeSecrets(v, depth + 1, allowSecrets);
       if (nv !== v) changed = true;
     }
     out[k] = nv;
@@ -161,26 +175,93 @@ function redactEnvelopePaths(value, depth = 0) {
   return changed ? out : value;
 }
 
-function output(data, jsonFlag, formatter) {
-  const safe = redactEnvelopePaths(data);
+/**
+ * 给信封补一个机器可读的**成功标识**（只追加，不改任何既有字段）。
+ *
+ * 此前失败信封有 errorCode/error/errno，成功信封却什么都没有 ——
+ * Agent 只能靠「顶层字段名各不相同」去猜这次到底成功没有。
+ * 现在成功侧有 ok:true、失败侧有 ok:false，两边对等。
+ */
+function withOk(data, noOk) {
+  if (noOk) return data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  if ("ok" in data) return data;
+  const out = {};
+  for (const k of Object.keys(data)) {
+    if (k === "__proto__") continue;
+    out[k] = data[k];
+  }
+  out.ok = !data.error;
+  return out;
+}
+
+// 写 --json-file 产物。0600 + ACL 收紧：JSON 里可能带 MCP 令牌，别让同机其他用户读到。
+// （Windows 上 mode 只影响只读位、**不收紧 ACL** → 再补一次 icacls，见 lib/file-perm.js。）
+function writeJsonFile(filePath, body) {
+  require("fs").writeFileSync(filePath, body, { encoding: "utf-8", mode: 0o600 });
+  // ACL 收紧失败**不得静默**（此前是 catch {}）—— JSON 产物里可能带 MCP 令牌。
+  try {
+    require("../lib/file-perm").hardenFileMode(filePath);
+  } catch (e) {
+    try {
+      process.stderr.write(
+        "[WARN] 无法收紧文件 ACL（" + ((e && e.message) || e) + "）：" + filePath +
+        "\n       同机其他用户可能读到该文件内容（Windows 上 mode:0o600 不收紧 ACL）。\n"
+      );
+    } catch {}
+  }
+}
+
+function output(data, jsonFlag, formatter, options = {}) {
+  const safe = redactEnvelopeSecrets(redactEnvelopePaths(data), 0, options.allowSecrets === true);
+  const jsonFile =
+    options.noJsonFile === true || !cliArgs || !cliArgs.flags ? null : cliArgs.flags.jsonFile || null;
+  const payload = options.noOk === true ? safe : withOk(safe);
+  if (jsonFile) {
+    // --json-file 必须**真的写文件**（此前 17 条命令静默失效）
+    writeJsonFile(jsonFile, JSON.stringify(withMeta(payload, jsonCtx), null, 2));
+    console.log(jsonFile);
+    jsonEmitted = true;
+    return;
+  }
   if (jsonFlag) {
-    console.log(JSON.stringify(withMeta(markUntrustedRawFields(safe), jsonCtx), null, 2));
+    console.log(JSON.stringify(withMeta(payload, jsonCtx), null, 2));
+    jsonEmitted = true;
   } else if (formatter) {
     formatter(safe);
   }
 }
 
-function emitJson(data, args) {
-  const json = JSON.stringify(withMeta(markUntrustedRawFields(redactEnvelopePaths(data)), jsonCtx), null, 2);
-  if (args.flags.jsonFile) {
-    // 0600：JSON 里可能带 MCP 令牌，别让同机其他用户读到。
-    // Windows 上 mode 只影响只读位、**不收紧 ACL** → 再补一次 icacls（见 lib/file-perm.js）。
-    require("fs").writeFileSync(args.flags.jsonFile, json, { encoding: "utf-8", mode: 0o600 });
-    try { require("../lib/file-perm").hardenFileMode(args.flags.jsonFile); } catch {}
+function emitJson(data, args, options = {}) {
+  const safe = redactEnvelopeSecrets(redactEnvelopePaths(data));
+  const payload = options.noOk === true ? safe : withOk(safe);
+  const json = JSON.stringify(withMeta(payload, jsonCtx), null, 2);
+  jsonEmitted = true;
+  if (args && args.flags && args.flags.jsonFile) {
+    writeJsonFile(args.flags.jsonFile, json);
     console.log(args.flags.jsonFile);
   } else {
     console.log(json);
   }
+}
+
+/**
+ * 参数类错误（缺参数 / 未知选项 / 未知命令）的统一出口。
+ *
+ * 此前这些错误只写 stderr：stdout 要么是空的、要么是整屏 HELP ——
+ * 与「失败路径也要带信封」的原则矛盾，Agent 只能去解析中文散文。
+ * 现在：JSON 通道（--json / --json-file）下输出结构化错误信封 + 非 0 退出码；
+ * 文本通道下仍写 stderr（人看），但 stdout 保持干净。
+ */
+function usageFail(args, json, message, usage) {
+  const msg = usage ? message + "（用法: " + usage + "）" : message;
+  const payload = { error: msg, ok: false };
+  if (json || (args && args.flags && args.flags.jsonFile)) {
+    emitJson(payload, args);
+  } else {
+    console.error("[ERROR] " + msg);
+  }
+  process.exit(1);
 }
 
 function verboseLog(args, msg) {
@@ -395,6 +476,16 @@ function parseArgs(argv) {
       if (profErr) throw new FlagValueError(profErr);
       opts.flags.profile = profVal;
       if (!isEq) i++;
+    } else if (arg === "--filename") {
+      // --filename 必须**带取值**。
+      // 此前它没在 parseArgs 登记，落进通用分支变成布尔值 true，
+      // 而取值 "out.zip" 被当成**第二个 fs_id** 推给 API
+      // （实测 API 收到 fid_list=["456","out.zip"]）—— 文件名被当成了文件 ID。
+      const value = argv[i + 1];
+      const error = flagValueError(arg, value, "用 --filename <NAME> 指定下载后的文件名");
+      if (error) throw new FlagValueError(error);
+      opts.flags.filename = value;
+      i++;
     } else if (arg === "--from-uk") {
       opts.flags.fromUk = argv[++i];
     } else if (arg === "--msg-id") {
@@ -420,6 +511,42 @@ function parseArgs(argv) {
 
 const cmds = {};
 
+// 把凭证同步给 BaiduPCS-Go 引擎（**全盘操作依赖引擎**：ls/search/cat/meta/
+// locate/put/mkdir/rm/mv/cp/quota/share/transfer/recycle 全走引擎，引擎只认自己的活动账号）。
+//
+// ⚠️ 残余风险（已评估，无解）：引擎 v4.0.2 的 `login` 只接受 `-bduss=/-stoken=`
+//    命令行参数（已核对 `BaiduPCS-Go login --help`：仅 --username/--password/
+//    --bduss/--ptoken/--stoken/--cookies 六种入参，没有 stdin/环境变量/config 路径），
+//    因此在**这几百毫秒**内，同机其他用户仍可从进程列表读到 Cookie。
+//    缓解措施：① 只在 `bdp login` 这一条命令里发生，日常操作不再带凭证
+//    （登录成功后引擎自己持久化到 pcs_config.json）；② 超时压到 30s 且进程
+//    登录成功即退出；③ curl 侧（本 CLI 自己的请求）已全部改为 stdin 传 header。
+//    详见 README「安全模型 → 已知残余风险」。
+//
+// 返回 { ok, reason? } —— 机器可读，让 Agent 能判断「引擎到底有没有登录上」。
+async function syncEngineLogin(bduss, stoken, status) {
+  try {
+    const panLib = require("../lib/pan");
+    const loginResult = await panLib.runPCSResultAsync(
+      ["login", `-bduss=${bduss}`, `-stoken=${stoken}`],
+      { timeoutMs: 30000 }
+    );
+    if (loginResult.output && loginResult.output.includes("登录成功")) {
+      status("✅ BaiduPCS-Go 引擎已同步登录");
+      return { ok: true };
+    }
+    const reason =
+      ((loginResult.output || "") + "\n" + (loginResult.stderr || "")).trim().substring(0, 200) ||
+      "未知错误";
+    status("⚠️ BaiduPCS-Go 引擎登录失败: " + reason);
+    return { ok: false, reason: reason };
+  } catch (e) {
+    const reason = sanitizeErrorMessage(e && e.message ? e.message : String(e));
+    status("⚠️ BaiduPCS-Go 引擎登录异常: " + reason);
+    return { ok: false, reason: reason };
+  }
+}
+
 cmds.login = async (args, json) => {
   // 方式 1: 手动传入凭证
   if (args.flags.bduss || args.flags.stoken) {
@@ -438,8 +565,22 @@ cmds.login = async (args, json) => {
       webTransport: "native",
     });
     const cfg = config.get();
+    // 手动登录此前**完全没有**同步引擎 —— 而 ls/search/put/mv/rm 全走引擎。
+    // 于是按 SKILL.md 推荐方式（手动登录）登录的用户，第一次 bdp ls 就报
+    // "errno -6 请重新登录"，而错误码给的处置建议正是那条修不好它的命令
+    // （Agent 会陷入死循环建议）。这里与浏览器分支走同一条同步路径。
+    const status = (msg) => {
+      if (!json) console.log(msg);
+    };
+    const engine = await syncEngineLogin(args.flags.bduss, args.flags.stoken, status);
     output(
-      { success: true, bduss: cfg.bduss ? "***set***" : "missing", stoken: cfg.stoken ? "***set***" : "missing" },
+      {
+        success: true,
+        bduss: cfg.bduss ? "***set***" : "missing",
+        stoken: cfg.stoken ? "***set***" : "missing",
+        // 引擎同步结果（机器可读）：引擎没同步上，后续引擎类命令全会失败
+        engine: engine,
+      },
       json,
       () => console.log("Credentials saved to " + config.CONFIG_FILE)
     );
@@ -471,39 +612,16 @@ cmds.login = async (args, json) => {
 
     // 登录 BaiduPCS-Go 引擎（全盘操作依赖）—— **异步**调用
     // 此前是 spawnSync：一次调用把整个 Node 进程冻住最长 30s（登录期间 CLI 完全无响应）。
-    //
-    // ⚠️ 残余风险（已评估，无解）：引擎 v4.0.2 的 `login` 只接受 `-bduss=/-stoken=`
-    //    命令行参数（已核对 `BaiduPCS-Go login --help`：仅 --username/--password/
-    //    --bduss/--ptoken/--stoken/--cookies 六种入参，没有 stdin/环境变量/config 路径），
-    //    因此在**这几百毫秒**内，同机其他用户仍可从进程列表读到 Cookie。
-    //    缓解措施：① 只在 `bdp login` 这一条命令里发生，日常操作不再带凭证
-    //    （登录成功后引擎自己持久化到 pcs_config.json）；② 超时压到 30s 且进程
-    //    登录成功即退出；③ curl 侧（本 CLI 自己的请求）已全部改为 stdin 传 header。
-    //    详见 README「安全模型 → 已知残余风险」。
-    try {
-      const panLib = require("../lib/pan");
-      const loginResult = await panLib.runPCSResultAsync(
-        ["login", `-bduss=${creds.bduss}`, `-stoken=${creds.stoken}`],
-        { timeoutMs: 30000 }
-      );
-      if (loginResult.output && loginResult.output.includes("登录成功")) {
-        status("✅ BaiduPCS-Go 引擎已同步登录");
-      } else {
-        status(
-          "⚠️ BaiduPCS-Go 引擎登录失败: " +
-            (loginResult.output || loginResult.stderr || "未知错误").trim().substring(0, 100)
-        );
-      }
-    } catch (e) {
-      status("⚠️ BaiduPCS-Go 引擎登录异常: " + sanitizeErrorMessage(e.message));
-    }
+    const engine = await syncEngineLogin(creds.bduss, creds.stoken, status);
 
-    if (json) {
-      console.log(JSON.stringify(withMeta({ success: true, method: "browser-qr", bduss: "***set***", stoken: "***set***" }, jsonCtx), null, 2));
-    }
+    output(
+      { success: true, method: "browser-qr", bduss: "***set***", stoken: "***set***", engine: engine },
+      json,
+      () => {}
+    );
   } catch (e) {
-    if (json) {
-      console.log(JSON.stringify(withMeta({ error: sanitizeErrorMessage(e.message) }, jsonCtx), null, 2));
+    if (json || args.flags.jsonFile) {
+      emitJson({ error: sanitizeErrorMessage(e.message), ok: false }, args);
     } else {
       console.error(`[ERROR] ${sanitizeErrorMessage(e.message)}`);
       console.error("        提示: 也可手动方式 bdp login --bduss <值> --stoken <值>");
@@ -543,9 +661,11 @@ cmds.whoami = async (args, json) => {
 // 现在统一脱敏；确需原值时显式加 --show-secrets（且该行为会在输出里标注）。
 function maskSecret(s) {
   if (!s) return "";
-  const str = String(s);
-  if (str.length <= 14) return str.slice(0, 4) + "***";
-  return str.slice(0, 10) + "..." + str.slice(-4);
+  // 不可还原：只说"设了"，**不留任何可辨识片段**。
+  // 此前保留前 10 + 后 4 字符 —— BDUSS/STOKEN 的开头是固定的账号标识前缀，
+  // 结尾 4 位又能把候选空间砍掉几个数量级，等于**部分**泄漏了会话密钥。
+  // 掩码口径与 whoami / login / profile list 统一为 "***set***"。
+  return "***set***";
 }
 
 const SECRET_KEYS = ["bduss", "stoken", "cookie"];
@@ -792,7 +912,7 @@ cmds.config = async (args, json) => {
     console.log("  maxBytes:  " + d.maxBytes);
     console.log("  file:      " + redactLocalPaths(config.CONFIG_FILE));
     if (d.redacted) console.log("  (凭证已脱敏；如需原值加 --show-secrets)");
-  });
+  }, { allowSecrets: showSecrets });
 };
 
 // 从 BaiduPCS-Go search 输出行提取路径（格式: 序号 大小 日期 时间 路径）
@@ -804,10 +924,11 @@ function searchPathFromLine(line) {
 // 从 glob/正则模式提取第一个字面片段（≥2 字符优先），供引擎宽词搜索。
 // BaiduPCS-Go 的 search 自己会做 glob 展开（"*.pdf" 直接返回 0 结果），
 // 所以模式模式下必须用字面片段搜引擎，再用完整模式在客户端精确过滤。
-function firstLiteralRun(pattern) {
-  const runs = String(pattern).split(/[.*+?^${}()|[\]\\*?]/).filter(Boolean);
-  return runs.find((r) => r.length >= 2) || runs[0] || null;
-}
+//
+// 实现放在 lib/search-pattern.js —— **CLI 与 MCP 必须共用同一份**：
+// 两边的元字符字符集一旦不一致，同一个模式在两个通道会得到不同的引擎关键词
+// （审核缺陷 C10 就是这么来的：MCP 侧把 `$` 写成了 `¶`）。
+const { firstLiteralRun } = require("../lib/search-pattern");
 
 // 只保留白名单字段，压缩输出体积（Agent 上下文有限）
 function pickFields(entry, fields) {
@@ -857,8 +978,7 @@ cmds.search = async (args, json) => {
   const keyword = args.flags.k || args._[0] || "";
   const searchPath = args.flags.p || "/";
   if (!keyword) {
-    console.error("Usage: bdp search <keyword> [-p /path] [--regex|--glob|--any-word|--exact] [--limit N] [--page N]");
-    process.exit(1);
+    usageFail(args, json, "Usage: bdp search <keyword> [-p /path] [--regex|--glob|--any-word|--exact] [--limit N] [--page N]");
   }
 
   // 客户端二次过滤：--regex 正则 / --glob 通配符 / --any-word OR / --exact 整名（缺省=子串，兼容旧行为）
@@ -921,12 +1041,19 @@ cmds.search = async (args, json) => {
 
 cmds.cat = async (args, json) => {
   const filePath = args._[0];
-  if (!filePath) { console.error("Usage: bdp cat <path>"); process.exit(1); }
+  if (!filePath) usageFail(args, json, "Usage: bdp cat <path>");
   const text = await pan.cat(filePath);
   const safe = sanitizeControl(text);
-  if (json) {
-    console.log(JSON.stringify(withMeta({ path: filePath, content: markUntrusted(safe) }, jsonCtx), null, 2));
-  } else if (args.flags.number) {
+  // --json-file 此前对 cat/head/tail/grep **静默失效**（只看 --json），
+  // 文件不会生成、退出码仍是 0 —— Agent 以为读到了结果，其实什么都没拿到。
+  if (json || args.flags.jsonFile) {
+    const payload = { path: filePath, content: markUntrusted(safe) };
+    if (args.flags.jsonFile) { emitJson(payload, args); return; }
+    console.log(JSON.stringify(withMeta(withOk(payload), jsonCtx), null, 2));
+    jsonEmitted = true;
+    return;
+  }
+  if (args.flags.number) {
     safe.split("\n").forEach((line, i) => {
       console.log(`${String(i + 1).padStart(6)}  ${line}`);
     });
@@ -937,40 +1064,51 @@ cmds.cat = async (args, json) => {
 
 cmds.head = async (args, json) => {
   const filePath = args._[0];
-  if (!filePath) { console.error("Usage: bdp head [-n N] <path>"); process.exit(1); }
+  if (!filePath) usageFail(args, json, "Usage: bdp head [-n N] <path>");
   const n = args.flags.n || 20;
   const lines = (await pan.head(filePath, n)).map(sanitizeControl);
-  if (json) {
-    console.log(JSON.stringify(withMeta({ path: filePath, lines: n, content: markUntrusted(lines) }, jsonCtx), null, 2));
-  } else {
-    lines.forEach((l) => console.log(l));
+  if (json || args.flags.jsonFile) {
+    const payload = { path: filePath, lines: n, content: markUntrusted(lines) };
+    if (args.flags.jsonFile) { emitJson(payload, args); return; }
+    console.log(JSON.stringify(withMeta(withOk(payload), jsonCtx), null, 2));
+    jsonEmitted = true;
+    return;
   }
+  lines.forEach((l) => console.log(l));
 };
 
 cmds.tail = async (args, json) => {
   const filePath = args._[0];
-  if (!filePath) { console.error("Usage: bdp tail [-n N] <path>"); process.exit(1); }
+  if (!filePath) usageFail(args, json, "Usage: bdp tail [-n N] <path>");
   const n = args.flags.n || 20;
   const lines = (await pan.tail(filePath, n)).map(sanitizeControl);
-  if (json) {
-    console.log(JSON.stringify(withMeta({ path: filePath, lines: n, content: markUntrusted(lines) }, jsonCtx), null, 2));
-  } else {
-    lines.forEach((l) => console.log(l));
+  if (json || args.flags.jsonFile) {
+    const payload = { path: filePath, lines: n, content: markUntrusted(lines) };
+    if (args.flags.jsonFile) { emitJson(payload, args); return; }
+    console.log(JSON.stringify(withMeta(withOk(payload), jsonCtx), null, 2));
+    jsonEmitted = true;
+    return;
   }
+  lines.forEach((l) => console.log(l));
 };
 
 cmds.grep = async (args, json) => {
   const pattern = args._[0];
   const filePath = args._[1];
-  if (!pattern || !filePath) { console.error("Usage: bdp grep <pattern> <path>"); process.exit(1); }
+  if (!pattern || !filePath) usageFail(args, json, "Usage: bdp grep <pattern> <path>");
   const matches = await pan.grep(pattern, filePath, { ignoreCase: args.flags.i });
-  if (json) {
-    console.log(JSON.stringify(withMeta({
+  if (json || args.flags.jsonFile) {
+    const payload = {
       path: filePath,
       pattern,
       matches: matches.map((m) => ({ line: m.line, content: markUntrusted(m.content) })),
-    }, jsonCtx), null, 2));
-  } else {
+    };
+    if (args.flags.jsonFile) { emitJson(payload, args); return; }
+    console.log(JSON.stringify(withMeta(withOk(payload), jsonCtx), null, 2));
+    jsonEmitted = true;
+    return;
+  }
+  {
     matches.forEach((m) => {
       if (args.flags.number) console.log(`${filePath}:${m.line}:${m.content}`);
       else console.log(m.content);
@@ -980,7 +1118,7 @@ cmds.grep = async (args, json) => {
 
 cmds.peek = async (args, json) => {
   const filePath = args._[0];
-  if (!filePath) { console.error("Usage: bdp peek <path>"); process.exit(1); }
+  if (!filePath) usageFail(args, json, "Usage: bdp peek <path>");
   const info = await pan.peek(filePath);
   const marked = { ...info, preview: info.preview ? markUntrusted(info.preview) : info.preview };
   output(marked, json, (d) => {
@@ -1000,7 +1138,7 @@ cmds.peek = async (args, json) => {
 
 cmds.get = async (args, json) => {
   const filePath = args._[0];
-  if (!filePath) { console.error("Usage: bdp get <path> [-o dir] [--resume] [--force] [--progress]"); process.exit(1); }
+  if (!filePath) usageFail(args, json, "Usage: bdp get <path> [-o dir] [--resume] [--force] [--progress]");
 
   // 群文件路由: `bdp get <gid>:<fs_id>` → gdownload 语义（免转存直下）
   const gmatch = filePath.match(/^(\d+):(\d+)$/);
@@ -1061,18 +1199,40 @@ cmds.get = async (args, json) => {
 cmds.put = async (args, json) => {
   const local = args._[0];
   const remote = args._[1];
-  if (!local || !remote) { console.error("Usage: bdp put <local> <remote>"); process.exit(1); }
+  if (!local || !remote) { usageFail(args, json, "用法: bdp put <local> <remote>"); }
   if (args.flags.dryRun) {
     console.log(`[dry-run] 将上传 ${local} → ${remote}`);
     return;
   }
-  const raw = await pan.upload(local, remote);
-  output({ local, remote, ok: true, raw }, json, () => console.log(sanitizeControl(raw)));
+  let r;
+  try {
+    r = await pan.upload(local, remote);
+  } catch (e) {
+    // 上传失败必须报 ok:false + 非 0 退出码。
+    // 此前 pan.upload 只在 stdout 里找几种固定文案、又不看退出码，
+    // 于是「同名跳过 / 上传失败 / 本地文件不存在」三种情况**全报 ok:true**
+    // （实测，含真引擎）—— 用户以为新版传上去了，网盘上还是旧文件。
+    const msg = sanitizeErrorMessage(e && e.message ? e.message : String(e));
+    const payload = {
+      local,
+      remote,
+      ok: false,
+      error: msg,
+      reason: (e && e.reason) || null,
+      skipped: !!(e && e.skipped),
+      action: (e && e.action) || null,
+    };
+    if (json || args.flags.jsonFile) { emitJson(payload, args); return 1; }
+    console.error("[ERROR] " + msg);
+    if (payload.action) console.error("        " + payload.action);
+    return 1;
+  }
+  output({ local: r.local, remote: r.remote, ok: true, renamed: r.renamed, raw: r.raw }, json, () => console.log(sanitizeControl(r.raw)));
 };
 
 cmds.mkdir = async (args, json) => {
   const dirPath = args._[0];
-  if (!dirPath) { console.error("Usage: bdp mkdir <path>"); process.exit(1); }
+  if (!dirPath) usageFail(args, json, "Usage: bdp mkdir <path>");
   const r = await pan.mkdir(dirPath);
   if (json || args.flags.jsonFile) {
     emitJson({ path: r.path, created: r.created, exists: r.exists }, args);
@@ -1084,8 +1244,7 @@ cmds.mkdir = async (args, json) => {
 cmds.rm = async (args, json) => {
   const paths = args._;
   if (paths.length === 0) {
-    console.error("Usage: bdp rm <path> [path2 ...] [--yes]");
-    process.exit(1);
+    usageFail(args, json, "Usage: bdp rm <path> [path2 ...] [--yes]");
   }
   if (args.flags.dryRun) {
     if (json || args.flags.jsonFile) {
@@ -1188,7 +1347,7 @@ cmds.recycle = async (args, json) => {
     });
   } else if (action === "restore") {
     const ids = args._.slice(1);
-    if (ids.length === 0) { console.error("Usage: bdp recycle restore <fs_id>..."); process.exit(1); }
+    if (ids.length === 0) usageFail(args, json, "Usage: bdp recycle restore <fs_id>...");
     // 批量还原会复活已删文件，且可能覆盖同名现存文件 → 超过 1 项必须显式确认
     if (ids.length > 1 && !(await requireYes(args, json, "批量还原 " + ids.length + " 项", "还原可能覆盖同名现存文件"))) return 1;
     const r = await pcsExtra.recycleRestore(ids);
@@ -1220,8 +1379,7 @@ cmds.recycle = async (args, json) => {
     if (json || args.flags.jsonFile) emitJson({ cleaned: true }, args);
     else console.log("✅ 回收站已清空（不可恢复）");
   } else {
-    console.error("Usage: bdp recycle list | restore <fs_id>... | clean");
-    process.exit(1);
+    usageFail(args, json, "Usage: bdp recycle list | restore <fs_id>... | clean");
   }
 };
 
@@ -1229,7 +1387,7 @@ cmds.recycle = async (args, json) => {
 cmds.mv = async (args, json) => {
   const src = args._[0];
   const dst = args._[1];
-  if (!src || !dst) { console.error("Usage: bdp mv <src> <dst>"); process.exit(1); }
+  if (!src || !dst) usageFail(args, json, "Usage: bdp mv <src> <dst>");
   const r = await pcsExtra.mv(src, dst);
   output(r, json, () => console.log(`✅ ${r.op === "rename" ? "已重命名" : "已移动"}: ${src} → ${dst}`));
 };
@@ -1238,8 +1396,7 @@ cmds.rename = async (args, json) => {
   const from = args._[0];
   const to = args._[1];
   if (!from || !to) {
-    console.error("Usage: bdp rename <path> <newName> [--yes]");
-    process.exit(1);
+    usageFail(args, json, "Usage: bdp rename <path> <newName> [--yes]");
   }
   const dryRun = args.flags.yes !== true;
   const r = await require("../lib/rename").renameFiles([{ from, to }], { dryRun });
@@ -1263,7 +1420,7 @@ cmds.rename = async (args, json) => {
 cmds.cp = async (args, json) => {
   const src = args._[0];
   const dst = args._[1];
-  if (!src || !dst) { console.error("Usage: bdp cp <src> <dst>"); process.exit(1); }
+  if (!src || !dst) usageFail(args, json, "Usage: bdp cp <src> <dst>");
   const r = await pcsExtra.cp(src, dst);
   output(r, json, () => console.log(`✅ 已拷贝: ${src} → ${dst}`));
 };
@@ -1272,7 +1429,7 @@ cmds.offline = async (args, json) => {
   const action = args._[0] || "list";
   if (action === "add") {
     const url = args._[1];
-    if (!url) { console.error("Usage: bdp offline add <http_url> [--path /保存目录] [--yes]"); process.exit(1); }
+    if (!url) usageFail(args, json, "Usage: bdp offline add <http_url> [--path /保存目录] [--yes]");
     let safeUrl;
     try {
       safeUrl = assertSafeOfflineUrl(url);
@@ -1296,8 +1453,7 @@ cmds.offline = async (args, json) => {
       });
     });
   } else {
-    console.error("Usage: bdp offline add <http_url> [--path /保存目录] | bdp offline list");
-    process.exit(1);
+    usageFail(args, json, "Usage: bdp offline add <http_url> [--path /保存目录] | bdp offline list");
   }
 };
 
@@ -1345,7 +1501,7 @@ cmds.share = async (args, json) => {
   const action = args._[0] || "list";
   if (action === "set") {
     const p = args._[1];
-    if (!p) { console.error("Usage: bdp share set <path> [--pwd 提取码] [--combined] [--yes]"); process.exit(1); }
+    if (!p) usageFail(args, json, "Usage: bdp share set <path> [--pwd 提取码] [--combined] [--yes]");
     // 创建公开分享 = 对外暴露数据，必须显式确认
     if (!(await requireYes(args, json, "创建公开分享链接", "分享后任何拿到链接的人都能访问该文件"))) return 1;
     const r = await pcsExtra.shareSet(p, args.flags.pwd, { combined: args.flags.combined });
@@ -1355,7 +1511,7 @@ cmds.share = async (args, json) => {
     });
   } else if (action === "cancel") {
     const ids = args._.slice(1);
-    if (ids.length === 0) { console.error("Usage: bdp share cancel <shareId> [shareId2 ...]"); process.exit(1); }
+    if (ids.length === 0) usageFail(args, json, "Usage: bdp share cancel <shareId> [shareId2 ...]");
     // ⚠️ 不能用 ids.map(async …) —— map 不会等待 Promise，await 在非 async 回调里是语法错误。
     // 用 for…of 顺序执行（取消分享是写操作，本就不该并发）。
     // 逐条汇总：单条失败**不影响其余**（与 bdp rm 口径一致）——
@@ -1387,8 +1543,7 @@ cmds.share = async (args, json) => {
       });
     });
   } else {
-    console.error("Usage: bdp share set <path> [--pwd 提取码] | bdp share cancel <shareId> | bdp share list");
-    process.exit(1);
+    usageFail(args, json, "Usage: bdp share set <path> [--pwd 提取码] | bdp share cancel <shareId> | bdp share list");
   }
 };
 
@@ -1396,7 +1551,7 @@ cmds.profile = async (args, json) => {
   const action = args._[0] || "list";
   if (action === "use") {
     const name = args._[1];
-    if (!name) { console.error("Usage: bdp profile use <name> | bdp profile unset | bdp profile list"); process.exit(1); }
+    if (!name) usageFail(args, json, "Usage: bdp profile use <name> | bdp profile unset | bdp profile list");
     const n = config.useProfile(name);
     output({ profile: n }, json, () => console.log(`✅ 已切换到 profile: ${n}`));
   } else if (action === "unset") {
@@ -1427,7 +1582,7 @@ cmds.groups = async (args, json) => {
 
 cmds.gshares = async (args, json) => {
   const gid = args._[0];
-  if (!gid) { console.error("Usage: bdp gshares <gid>"); process.exit(1); }
+  if (!gid) usageFail(args, json, "Usage: bdp gshares <gid>");
   const shares = await group.listShares(gid, { cache: args.flags.noCache !== true });
   output(shares, json, (list) => {
     console.log(`${list.length} shares in group ${gid}:\n`);
@@ -1441,7 +1596,7 @@ cmds.gshares = async (args, json) => {
 cmds.gls = async (args, json) => {
   const gid = args._[0];
   const fsId = args._[1];
-  if (!gid || !fsId) { console.error("Usage: bdp gls <gid> <fs_id> [--page N] [--page-size N]"); process.exit(1); }
+  if (!gid || !fsId) usageFail(args, json, "Usage: bdp gls <gid> <fs_id> [--page N] [--page-size N]");
 
   const opts = {
     page: args.flags.page || 1,
@@ -1484,7 +1639,7 @@ cmds.gls = async (args, json) => {
 
 cmds.gtree = async (args, json) => {
   const gid = args._[0];
-  if (!gid) { console.error("Usage: bdp gtree <gid> [--depth N] [--concurrency N] [--max-nodes N]"); process.exit(1); }
+  if (!gid) usageFail(args, json, "Usage: bdp gtree <gid> [--depth N] [--concurrency N] [--max-nodes N]");
 
   const opts = {
     depth: args.flags.depth || 2,
@@ -1511,7 +1666,7 @@ cmds.gtree = async (args, json) => {
 cmds.gsearch = async (args, json) => {
   const gid = args._[0];
   const keyword = args._[1];
-  if (!gid || !keyword) { console.error("Usage: bdp gsearch <gid> <keyword> [--page N] [--limit N]"); process.exit(1); }
+  if (!gid || !keyword) usageFail(args, json, "Usage: bdp gsearch <gid> <keyword> [--page N] [--limit N]");
   // gid 必须是纯数字：它既进 URL 查询串，也会进 --save-partial 的落盘文件名。
   // 历史上 gid 未做格式校验，"x/../../evil" 能让落盘路径逃出 cwd（路径穿越 → 任意文件写）。
   if (!/^\d+$/.test(String(gid))) {
@@ -1636,7 +1791,7 @@ cmds.gsearch = async (args, json) => {
 cmds.gdownload = async (args, json) => {
   const gid = args._[0];
   const fsIds = args._.slice(1);
-  if (!gid || fsIds.length === 0) { console.error("Usage: bdp gdownload <gid> <fs_id> [fs_id2 ...] [-o dir] [--from-uk X] [--msg-id Y] [--filename NAME]"); process.exit(1); }
+  if (!gid || fsIds.length === 0) usageFail(args, json, "Usage: bdp gdownload <gid> <fs_id> [fs_id2 ...] [-o dir] [--from-uk X] [--msg-id Y] [--filename NAME]");
 
   const opts = {
     cache: args.flags.noCache !== true,
@@ -1695,7 +1850,7 @@ cmds.error = async (args, json) => {
   if (args._[1] === "--list" || args.flags.list) {
     const list = errorCodes.listErrors({ verbose });
     if (args.flags.jsonFile || json) {
-      emitJson({ count: list.length, errors: list }, args);
+      emitJson({ count: list.length, errors: list }, args, { noOk: true });
     } else {
       console.log("已知错误码 " + list.length + " 条：");
       for (const e of list) {
@@ -1712,8 +1867,11 @@ cmds.error = async (args, json) => {
     return;
   }
   const info = errorCodes.describeError(code, { verbose });
+  // bdp error 是**查表**命令：返回的就是「错误码的描述」本身，
+  // 不是一次操作的信封 —— 所以不套 ok 字段（否则 CLI 与 MCP bdp_error
+  // 的键集会不一致，且错误码表文档的字段清单也要跟着变）。
   if (args.flags.jsonFile || json) {
-    emitJson(info, args);
+    emitJson(info, args, { noOk: true });
   } else {
     console.log(errorCodes.explainError(code, { verbose }));
   }
@@ -1854,8 +2012,7 @@ cmds.preview = async (args, json) => {
   const previewLib = require('../lib/preview');
   const path = args._[0];
   if (!path) {
-    console.error('Usage: bdp preview <path>');
-    process.exit(1);
+    usageFail(args, json, 'Usage: bdp preview <path>');
   }
   const result = await previewLib.preview(path, {
     maxBytes: args.flags.maxBytes ? parseInt(args.flags.maxBytes, 10) : undefined,
@@ -1904,8 +2061,10 @@ cmds.index = async (args, json) => {
     const handle = store.openIndex(args.flags.db);
     try {
       const st = store.status(handle);
-      if (json || args.flags.jsonFile) { emitJson(st, args); return; }
-      console.log('索引文件  ' + st.path);
+      // 索引库是**本地绝对路径**（含 Windows 用户名）—— 与信封统一出口脱敏口径一致。
+      const safeSt = { ...st, path: redactLocalPaths(st.path || "") };
+      if (json || args.flags.jsonFile) { emitJson(safeSt, args); return; }
+      console.log('索引文件  ' + safeSt.path);
       console.log('已索引    ' + st.files + ' 个文件');
       console.log('正文大小  ' + formatSize(st.contentBytes));
       console.log('数据库    ' + formatSize(st.dbBytes));
@@ -1924,8 +2083,7 @@ cmds.index = async (args, json) => {
   }
 
   if (action !== 'build') {
-    console.error('Usage: bdp index [build|status|prune] [path]');
-    process.exit(1);
+    usageFail(args, json, 'Usage: bdp index [build|status|prune] [path]');
   }
 
   const root = args._[1] || '/';
@@ -1941,12 +2099,13 @@ cmds.index = async (args, json) => {
       process.stderr.write('[index] 已索引 ' + p.indexed + ' / 考虑 ' + p.considered + ' / 跳过 ' + p.skipped + ' / ' + (p.elapsedMs / 1000).toFixed(1) + 's\n');
     } : undefined,
   });
-  if (json || args.flags.jsonFile) { emitJson(r, args); return; }
+  const safeR = { ...r, indexPath: redactLocalPaths(r.indexPath || "") };
+  if (json || args.flags.jsonFile) { emitJson(safeR, args); return; }
   console.log('✅ 索引完成');
   console.log('  扫描文件  ' + r.scannedFiles + ' 个');
   console.log('  新增索引  ' + r.indexed + ' 个（跳过未变 ' + r.skipped + '）');
   console.log('  正文总量  ' + formatSize(r.contentBytes));
-  console.log('  索引文件  ' + r.indexPath + ' (' + formatSize(r.dbBytes) + ')');
+  console.log('  索引文件  ' + safeR.indexPath + ' (' + formatSize(r.dbBytes) + ')');
   console.log('  耗时      ' + (r.elapsedMs / 1000).toFixed(1) + 's');
 };
 
@@ -1954,8 +2113,7 @@ cmds.ask = async (args, json) => {
   const store = require('../lib/index-store');
   const query = args._.join(' ').trim() || args.flags.k;
   if (!query) {
-    console.error('Usage: bdp ask <自然语言查询>');
-    process.exit(1);
+    usageFail(args, json, 'Usage: bdp ask <自然语言查询>');
   }
   const handle = store.openIndex(args.flags.db);
   try {
@@ -2392,9 +2550,9 @@ const COMMANDS = {
     group: "group",
     usage: "bdp gdownload <gid> <fs_id>...",
     desc: "直接下载群文件（免转存）",
-    flags: ["o", "filename", "fromUk", "msgId", "noCache"],
+    flags: ["o", "filename", "fromUk", "msgId", "noCache", "force"],
     note: "单 fs_id 直下；多个 fs_id（同一分享消息）自动 zip 打包",
-    options: ["-o <dir> 输出目录", "--filename <NAME> zip 包名", "--from-uk <X>", "--msg-id <Y>", "--no-cache"],
+    options: ["-o <dir> 输出目录", "--filename <NAME> zip 包名", "--from-uk <X>", "--msg-id <Y>", "--no-cache", "--force 覆盖已存在的同名文件"],
     examples: [
       "bdp gdownload 539478953581833690 954615608563687 -o ./downloads --from-uk 1101635869133 --msg-id 713945176566573051",
       "bdp gdownload 539478953581833690 527948256537856 986718405708023 -o ./zips",
@@ -2698,8 +2856,7 @@ cmds.serve = async (args, json) => {
     return;
   }
   if (!args.flags.mcp) {
-    console.error("Usage: bdp serve --mcp [--http] [--port N] [--host H] [--token T] [--token-file P]");
-    process.exit(1);
+    usageFail(args, json, "Usage: bdp serve --mcp [--http] [--port N] [--host H] [--token T] [--token-file P]");
   }
   process.stderr.write("[bdp serve] MCP 服务器已启动（stdio, JSON-RPC 2.0）\n");
   startServer();
@@ -2707,6 +2864,22 @@ cmds.serve = async (args, json) => {
 };
 
 // ── Main ───────────────────────────────────────────────
+
+// 命令解析**之前**的错误出口（前置位选项的取值非法）—— 此时还没有 args。
+// 三种通道：--json-file 写文件、--json 写 stdout、否则写 stderr。
+// 此前这些错误只写 stderr，JSON 通道下 stdout 是空的 —— Agent 拿不到任何结构化信息。
+function failEarly(message, opts = {}) {
+  const payload = { error: message, ok: false };
+  if (opts.jsonFile) {
+    writeJsonFile(opts.jsonFile, JSON.stringify(withMeta(withOk(payload), jsonCtx), null, 2));
+    console.log(opts.jsonFile);
+  } else if (opts.json) {
+    console.log(JSON.stringify(withMeta(withOk(payload), jsonCtx), null, 2));
+  } else {
+    console.error("[ERROR] " + message);
+  }
+  process.exit(1);
+}
 
 async function main() {
   // Windows 控制台编码兜底：TTY 且非 UTF-8 代码页时切换 chcp 65001（幂等、静默失败）
@@ -2743,12 +2916,10 @@ async function main() {
         // 通道判定统一用 argv —— 此前只看 preCommandFlags，
         // 导致 `bdp --profile --json error -3`（--json 在取值位）走文本通道，
         // 而 `bdp error -3 --profile --json` 走 JSON 通道 —— 同一意图两种通道。
-        if (argv.includes("--json")) {
-          console.log(JSON.stringify(withMeta({ error: profErr }, jsonCtx), null, 2));
-        } else {
-          console.error("[ERROR] " + profErr);
-        }
-        process.exit(1);
+        failEarly(profErr, {
+          json: argv.includes("--json"),
+          jsonFile: preCommandFlags[preCommandFlags.indexOf("--json-file") + 1] || null,
+        });
       }
       profileName = val;
       rest = isEq ? rest.slice(1) : rest.slice(2);
@@ -2760,12 +2931,7 @@ async function main() {
       const fileVal = rest[1];
       const fileErr = flagValueError("--json-file", fileVal, "用 bdp --json-file <路径> 指定输出文件");
       if (fileErr) {
-        if (argv.includes("--json")) {
-          console.log(JSON.stringify(withMeta({ error: fileErr }, jsonCtx), null, 2));
-        } else {
-          console.error("[ERROR] " + fileErr);
-        }
-        process.exit(1);
+        failEarly(fileErr, { json: argv.includes("--json") });
       }
       preCommandFlags.push("--json-file", fileVal);
       rest = rest.slice(2);
@@ -2782,16 +2948,17 @@ async function main() {
     // 绝不能把下一个 flag 当成取值：那会建出垃圾 profile（并激活它）或垃圾文件。
     if (e && e.flagValueError) {
       const msg = e.message;
-      if (argv.includes("--json")) {
-        console.log(JSON.stringify(withMeta({ error: msg }, jsonCtx), null, 2));
-      } else {
-        console.error("[ERROR] " + msg);
-      }
-      process.exit(1);
+      failEarly(msg, {
+        json: argv.includes("--json"),
+        jsonFile: preCommandFlags[preCommandFlags.indexOf("--json-file") + 1] || null,
+      });
     }
     throw e;
   }
   const json = args.flags.json || false;
+  // output() 需要知道本次的 --json-file（此前 output() 只看 jsonFlag，
+  // 于是 17 条命令的 --json-file 静默失效）
+  cliArgs = args;
 
   // bdp --version：此前版本号只能从 `bdp help --json` 里刨
   if (command === "--version" || command === "-v" || args.flags.version) {
@@ -2812,7 +2979,7 @@ async function main() {
     if (profileName !== undefined) given.push("--profile " + profileName);
     const msg =
       "缺少命令（只给了全局选项: " + given.join(" ") + "）。用 bdp help 查看全部命令。";
-    if (args.flags.json) emitJson({ error: msg }, args);
+    if (json || args.flags.jsonFile) emitJson({ error: msg, ok: false }, args);
     else console.error("[ERROR] " + msg);
     process.exit(1);
   }
@@ -2821,9 +2988,16 @@ async function main() {
   const profile = profileName !== undefined ? profileName : args.flags.profile;
   if (profile !== undefined) {
     try {
-      config.useProfile(profile);
+      // 只有**显式登录**才允许建号（bdp --profile X login）；
+      // 其余命令只接受**已存在**的 profile —— 拼错名字必须报错，
+      // 不能静默建一个空 profile 并激活它（那会让所有命令都还在用全局账号，
+      // 而用户以为自己切到了另一个账号；写操作会打在**错误的账号**上）。
+      if (command === "login") config.ensureProfile(profile);
+      else config.useProfile(profile);
     } catch (e) {
-      console.error("[ERROR] " + capErrorMessage(sanitizeErrorMessage(e.message)));
+      const msg = capErrorMessage(sanitizeErrorMessage(e.message));
+      if (json || args.flags.jsonFile) emitJson({ error: msg, ok: false }, args);
+      else console.error("[ERROR] " + msg);
       process.exit(1);
     }
   }
@@ -2841,8 +3015,17 @@ async function main() {
   const handler = cmds[command];
   if (!handler) {
     if (command) {
-      console.error("[ERROR] 未知命令: " + command + "（用 bdp help 查看全部命令，bdp help <命令> 查看用法）");
-      console.log(HELP);
+      // stdout 不得被整屏 HELP 污染 —— JSON 通道下 stdout 必须是可解析的信封。
+      // （此前 `bdp lst --json` 的 stdout 是整屏 HELP，Agent 解析必炸。）
+      const msg = "未知命令: " + command + "（用 bdp help 查看全部命令，bdp help <命令> 查看用法）";
+      if (json || args.flags.jsonFile) {
+        // JSON 通道：stdout 必须是可解析的信封 —— 帮助文本走 stderr。
+        emitJson({ error: msg, ok: false }, args);
+        console.error(HELP);
+      } else {
+        console.error("[ERROR] " + msg);
+        console.log(HELP);
+      }
       process.exit(1);
     }
     // 只给了全局开关却没给命令 → 已在**切换 profile 之前**检查过（见上）。
@@ -2854,7 +3037,11 @@ async function main() {
   // 防呆：未知选项立即报错（避免 agent 拼错参数被静默忽略）
   const unknownFlags = validateFlags(command, args.flags, COMMANDS[command]);
   if (unknownFlags.length > 0) {
-    console.error("[ERROR] 命令 " + command + " 不支持选项: --" + unknownFlags.join(", --") + "（bdp help " + command + " 查看合法选项）");
+    const msg =
+      "命令 " + command + " 不支持选项: --" + unknownFlags.join(", --") +
+      "（bdp help " + command + " 查看合法选项）";
+    if (json || args.flags.jsonFile) emitJson({ error: msg, ok: false }, args);
+    else console.error("[ERROR] " + msg);
     process.exit(1);
   }
 
@@ -2863,8 +3050,16 @@ async function main() {
     // handler 可以返回数字作为退出码（用于"部分失败"场景，如 rm 批量删除）
     const rc = await handler(args, json);
     if (typeof rc === "number" && rc !== 0) exitCode = rc;
+    // 给了 --json-file 却**没有产出 JSON** → 明确报错 + 非 0 退出码。
+    // 静默忽略等于 Agent 读到一个不存在的文件（或上一次的陈旧文件），
+    // 还以为命令成功了 —— 这正是 --json-file 此前最大的坑。
+    if (args.flags.jsonFile && !jsonEmitted) {
+      const msg = "命令 " + command + " 不支持 --json-file（该命令没有 JSON 输出）";
+      emitJson({ error: msg, ok: false }, args);
+      exitCode = 1;
+    }
   } catch (e) {
-    if (json) {
+    if (json || args.flags.jsonFile) {
       // 失败路径也要带信封 + 结构化错误码 —— Agent 在最需要诊断的时候不能拿不到这些
       const errorCodes = require("../lib/error-codes");
       const hasErrno = e && e.errno !== undefined && e.errno !== null;
@@ -2872,7 +3067,7 @@ async function main() {
       const info = hasErrno ? errorCodes.describeError(e.errno, { verbose: !!args.flags.verbose }) : null;
       emitJson(
         Object.assign(
-          { error: capErrorMessage(sanitizeErrorMessage(e && e.message ? e.message : String(e))) },
+          { error: capErrorMessage(sanitizeErrorMessage(e && e.message ? e.message : String(e))), ok: false },
           hasErrno ? { errno: e.errno } : {},
           info ? { errorCode: info } : {}
         ),

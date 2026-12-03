@@ -37,7 +37,12 @@ test("config --json: 凭证被脱敏且标注 redacted", () => {
   assert.equal(j.redacted, true);
   assert.ok(!j.bduss.includes("SECRETBDUSSVALUE0123456789"), "BDUSS 不得明文出现");
   assert.ok(!j.stoken.includes("SECRETSTOKENVALUE0123456789"), "STOKEN 不得明文出现");
-  assert.match(j.bduss, /\.\.\./, "应保留掩码形式");
+  // 掩码必须**不可还原**：不留前 10 + 后 4 字符，也不得泄漏长度。
+  // （BDUSS/STOKEN 的开头是固定的账号标识前缀，结尾几位又能把候选空间
+  //   砍掉几个数量级 —— 保留它们等于部分泄漏了会话密钥。）
+  assert.equal(j.bduss, "***set***", "掩码应为不可还原的统一标记");
+  assert.equal(j.stoken, "***set***", "掩码应为不可还原的统一标记");
+  assert.ok(!j.bduss.includes("SECRET"), "掩码不得残留原值片段");
   assert.ok(!r.stdout.includes("SECRETBDUSSVALUE0123456789"), "stdout 整体不得含明文密钥");
 });
 

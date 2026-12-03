@@ -31,6 +31,18 @@ function run(dir, args) {
   });
 }
 
+// 先把 profile 建好 —— --profile 只接受已存在的 profile（拼错名要报错）
+function seedProfile(dir, name) {
+  const f = path.join(dir, "config.json");
+  let cfg = {};
+  try {
+    cfg = JSON.parse(fs.readFileSync(f, "utf-8"));
+  } catch {}
+  if (!cfg.profiles || typeof cfg.profiles !== "object") cfg.profiles = {};
+  if (!cfg.profiles[name]) cfg.profiles[name] = {};
+  fs.writeFileSync(f, JSON.stringify(cfg, null, 2), "utf-8");
+}
+
 function readCfg(dir) {
   const f = path.join(dir, "config.json");
   if (!fs.existsSync(f)) return null;
@@ -77,6 +89,8 @@ test("守卫: --json-file 取值是纯空白时拒绝", () => {
 
 test("等号形式: 后置位 --profile=x 与前置位行为一致", () => {
   withCfg((dir) => {
+    // --profile 只接受**已存在**的 profile（拼错名字必须报错，见第一批缺陷修复）
+    seedProfile(dir, "work");
     const r = run(dir, ["error", "-3", "--profile=work", "--json"]);
     assert.equal(r.status, 0, "后置位 --profile=x 应被接受，实际 " + r.status + "\n" + r.stderr);
     const cfg = readCfg(dir);
@@ -84,9 +98,18 @@ test("等号形式: 后置位 --profile=x 与前置位行为一致", () => {
       assert.equal(
         Object.prototype.hasOwnProperty.call(cfg.profiles || {}, "work"),
         true,
-        "应建出名为 work 的 profile"
+        "work profile 应仍在"
       );
     }
+    // 不存在的 profile → 报错退出 1，且**不得建号**
+    const miss = run(dir, ["error", "-3", "--profile=typo", "--json"]);
+    assert.equal(miss.status, 1, "不存在的 profile 必须报错退出");
+    const cfg2 = readCfg(dir);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call((cfg2 && cfg2.profiles) || {}, "typo"),
+      false,
+      "拼错的 profile 名不得被建出来"
+    );
   });
 });
 
