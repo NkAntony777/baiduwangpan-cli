@@ -82,6 +82,7 @@ const TMP_PREFIXES = [
   "bdp-envfix-cfg-",
   "bdp-fixes-cfg-",
   "bdp-flag-guard-",
+  "bdp-fts5-",
   "bdp-gid-guard-",
   "bdp-hard-cache-",
   "bdp-hard-cacheloc-",

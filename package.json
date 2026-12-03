@@ -14,7 +14,7 @@
     "postinstall": "node scripts/postinstall.js"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.16.0 <23.0.0 || >=24.0.0"
   },
   "dependencies": {
     "ws": "^8.18.0"

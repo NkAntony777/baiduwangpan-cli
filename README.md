@@ -7,7 +7,7 @@
 专为 AI Agent 设计的百度网盘命令行工具
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D22.13-brightgreen)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22.16-brightgreen)](https://nodejs.org)
 [![npm version](https://img.shields.io/npm/v/baiduwangpan-cli)](https://www.npmjs.com/package/baiduwangpan-cli)
 [![npm downloads](https://img.shields.io/npm/dm/baiduwangpan-cli)](https://www.npmjs.com/package/baiduwangpan-cli)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)]()
@@ -122,7 +122,7 @@ npm install        # postinstall 在拿到 sha256 时自动下载引擎，否则
 npm link           # 全局注册 bdp 命令
 ```
 
-> **依赖**: Node.js 22.13+（推荐 24；`bdp index` / `bdp ask` 依赖内置 `node:sqlite`）和 `curl`（已在 Windows 10+ / macOS / 大多数 Linux 预装）
+> **依赖**: Node.js **22.16+（22.x）或 24+**（推荐 24）（`bdp index` / `bdp ask` 依赖内置 `node:sqlite` 的 **FTS5** —— Node **22.16.0** 起才内置 FTS5，Node 23.x 整条线都没有）和 `curl`（已在 Windows 10+ / macOS / 大多数 Linux 预装）
 
 ### 2. 配置认证
 
@@ -191,7 +191,7 @@ bdp gdownload 539478953581833690 954615608563687 -o ./downloads
 | **md5 反混淆** | 百度返回的 md5 是混淆值 —— 同一内容在不同路径返回值不同，不解密就无法去重。算法移植自 BaiduPCS-Go 源码 |
 | **编码自动识别** | UTF-8 / GBK / Big5 自动判别，中文古籍不再乱码，grep 不再静默漏检 |
 | **二进制守卫** | PDF/zip/图片/音视频不再被当文本读取，直接报错并提示改用 `bdp get` |
-| **Node 版本要求** | 需要 **>= 22.13**（`bdp index` / `bdp ask` 依赖内置 `node:sqlite`） |
+| **Node 版本要求** | 需要 **Node.js **22.16+（22.x）或 24+****（`bdp index` / `bdp ask` 依赖内置 `node:sqlite` 的 FTS5；Node 22.16.0 起才内置 FTS5，23.x 整条线没有） |
 
 ### 并发与事件循环
 

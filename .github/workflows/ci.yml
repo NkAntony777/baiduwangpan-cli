@@ -14,12 +14,20 @@ jobs:
     # 本仓大量代码路径依赖 Windows 路径语义（盘符、反斜杠、%TEMP%、
     # os.tmpdir() 的落盘位置），Linux 上跑会漏掉真实缺陷。
     runs-on: windows-latest
+    # 矩阵：**下限版本 + 当前 LTS**。
+    # 下限 = 22.16.0（Node 内置 SQLite 从这一版起才带 FTS5；22.13~22.15 与
+    # 整个 23.x 都没有 —— 跑下限才能发现「只有新版本才过」的回归）。
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.16.0', '24.x']
+    name: test (node ${{ matrix.node }})
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.13'
+          node-version: ${{ matrix.node }}
 
       - name: Install dependencies
         run: npm ci
@@ -40,6 +48,9 @@ jobs:
       - name: Postinstall checksum trust root is verified
         run: node --test test/postinstall-assets.test.js
 
-      # 断言 package.json 的 engines 与本仓要求的 Node 下限一致（防止两处漂移）。
-      - name: Node engine floor matches package.json
-        run: node -e "const p=require('./package.json');if(p.engines.node!=='>=22.13'){console.error('engines.node 应为 >=22.13，实际 '+p.engines.node);process.exit(1)}console.log('engines.node='+p.engines.node)"
+      # 断言 package.json 的 engines 与本仓要求的 Node 下限一致（防止两处漂移），
+      # 且该下限**必须 ≥ 带 FTS5 的最低 Node 版本**（否则内置 SQLite 缺 FTS5，
+      # bdp index / bdp ask 直接不可用 —— v1.15.0 的 CI 就是这么红的）。
+      # 口径与 test/node-engine-floor.test.js 完全一致（同一个常量源）。
+      - name: Node engine floor matches package.json (and the FTS5 floor)
+        run: node -e "const p=require('./package.json');const s=require('./lib/index-store');if(p.engines.node!==s.FTS5_NODE_ENGINE_RANGE){console.error('engines.node 应为 '+s.FTS5_NODE_ENGINE_RANGE+'（FTS5 下限 '+s.FTS5_MIN_NODE+'），实际 '+p.engines.node);process.exit(1)}console.log('engines.node='+p.engines.node+' (FTS5 floor '+s.FTS5_MIN_NODE+')')"

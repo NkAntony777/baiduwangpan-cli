@@ -423,7 +423,9 @@ bdp ask <查询> [--limit N] [-p dir] [--ext ext]
 把网盘变成可检索的知识库 —— `bdp search` 只能搜**文件名**，
 `bdp ask` 能搜**正文**（TXT/PDF/DOCX/XLSX 的实际内容）。
 
-- **零外部依赖**：Node 24 内置 `node:sqlite`（SQLite 3.53.4，FTS5 可用）
+- **零外部依赖**：Node 内置 `node:sqlite`（**FTS5**）—— 需要 **Node 22.16.0+（22.x）或 24+**
+  （Node 22.13~22.15 与整个 23.x 的内置 SQLite **不含 FTS5**，用这些版本会直接报
+  「内置 SQLite 不含 FTS5 模块」）
 - **中文分词**：FTS5 的 unicode61 不切分中文（"风水" 查不中"倪海厦讲的风水古籍"），
   trigram 又要求查询词 ≥3 字。本工具建索引时把中文切成**二元组**再交给 unicode61，
   实测两字查询也能命中

@@ -302,6 +302,42 @@ function usageFail(args, json, message, usage) {
   process.exit(1);
 }
 
+/**
+ * FTS5 不可用时的统一报错出口（CLI 侧）。
+ *
+ * 为什么要有这一层：openIndex 抛出的原始错误是 "no such module: fts5" ——
+ * 用户既看不懂也不知道该做什么。现在统一成一句话结论 + 下一步（升级 Node），
+ * 且 CLI / MCP / doctor 用的是**同一份措辞**（lib/index-store.js 的
+ * fts5UnsupportedMessage），不出现「同一个问题三种说法」。
+ *
+ * @returns {number} 退出码 1
+ */
+function reportFts5Missing(e, args, json) {
+  const msg = e && e.message ? e.message : String(e);
+  if (json || (args && args.flags && args.flags.jsonFile)) {
+    emitJson({ error: msg, ok: false }, args);
+  } else {
+    console.error("[ERROR] " + msg);
+  }
+  return 1;
+}
+
+/**
+ * 打开索引库；内置 SQLite 缺 FTS5 时给出可读提示并返回 null。
+ * @returns {object|null} null = 已报错，调用方应返回退出码 1
+ */
+function openIndexOrReport(store, dbPath, args, json) {
+  try {
+    return store.openIndex(dbPath);
+  } catch (e) {
+    if (store.isFts5MissingError(e)) {
+      reportFts5Missing(e, args, json);
+      return null;
+    }
+    throw e;
+  }
+}
+
 function verboseLog(args, msg) {
   if (args.flags.verbose) process.stderr.write(`[verbose] ${msg}\n`);
 }
@@ -2258,7 +2294,8 @@ cmds.index = async (args, json) => {
   const action = args._[0] || 'build';
 
   if (action === 'status') {
-    const handle = store.openIndex(args.flags.db);
+    const handle = openIndexOrReport(store, args.flags.db, args, json);
+    if (!handle) return 1;
     try {
       const st = store.status(handle);
       // 索引库是**本地绝对路径**（含 Windows 用户名）—— 与信封统一出口脱敏口径一致。
@@ -2275,7 +2312,13 @@ cmds.index = async (args, json) => {
 
   if (action === 'prune') {
     const root = args._[1] || '/';
-    const r = await builder.pruneIndex(root, { dbPath: args.flags.db, maxDepth: args.flags.depth });
+    let r;
+    try {
+      r = await builder.pruneIndex(root, { dbPath: args.flags.db, maxDepth: args.flags.depth });
+    } catch (e) {
+      if (store.isFts5MissingError(e)) return reportFts5Missing(e, args, json);
+      throw e;
+    }
     if (json || args.flags.jsonFile) { emitJson(r, args); return; }
     console.log('✅ 清理了 ' + r.removed + ' 个网盘已不存在的索引条目');
     r.paths.forEach((p) => console.log('   ' + p));
@@ -2287,18 +2330,24 @@ cmds.index = async (args, json) => {
   }
 
   const root = args._[1] || '/';
-  const r = await builder.buildIndex(root, {
-    dbPath: args.flags.db,
-    maxFiles: args.flags.maxFiles ? parseInt(args.flags.maxFiles, 10) : 0,
-    include: args.flags.include,
-    exclude: args.flags.exclude,
-    extract: !args.flags.noExtract,
-    maxDepth: args.flags.depth,
-    concurrency: args.flags.concurrency,
-    onProgress: args.flags.progress ? (p) => {
-      process.stderr.write('[index] 已索引 ' + p.indexed + ' / 考虑 ' + p.considered + ' / 跳过 ' + p.skipped + ' / ' + (p.elapsedMs / 1000).toFixed(1) + 's\n');
-    } : undefined,
-  });
+  let r;
+  try {
+    r = await builder.buildIndex(root, {
+      dbPath: args.flags.db,
+      maxFiles: args.flags.maxFiles ? parseInt(args.flags.maxFiles, 10) : 0,
+      include: args.flags.include,
+      exclude: args.flags.exclude,
+      extract: !args.flags.noExtract,
+      maxDepth: args.flags.depth,
+      concurrency: args.flags.concurrency,
+      onProgress: args.flags.progress ? (p) => {
+        process.stderr.write('[index] 已索引 ' + p.indexed + ' / 考虑 ' + p.considered + ' / 跳过 ' + p.skipped + ' / ' + (p.elapsedMs / 1000).toFixed(1) + 's\n');
+      } : undefined,
+    });
+  } catch (e) {
+    if (store.isFts5MissingError(e)) return reportFts5Missing(e, args, json);
+    throw e;
+  }
   const safeR = { ...r, indexPath: redactLocalPaths(r.indexPath || "") };
   if (json || args.flags.jsonFile) { emitJson(safeR, args); return; }
   console.log('✅ 索引完成');
@@ -2315,7 +2364,8 @@ cmds.ask = async (args, json) => {
   if (!query) {
     usageFail(args, json, 'Usage: bdp ask <自然语言查询>');
   }
-  const handle = store.openIndex(args.flags.db);
+  const handle = openIndexOrReport(store, args.flags.db, args, json);
+  if (!handle) return 1;
   try {
     // 索引健康状态与查询结果**分开**建模：
     //   missing / empty → 没得查（输入降级），不是「查了没有」

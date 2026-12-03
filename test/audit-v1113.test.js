@@ -10,7 +10,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { makeTempDir, TMP_ROOT: TMP_BASE } = require("./tmp-helper");
+const { makeTempDir, removeTree, TMP_ROOT: TMP_BASE } = require("./tmp-helper");
 
 const TMP_CFG = makeTempDir("bdp-audit1113-", { scope: "file" });
 process.env.BDP_CONFIG_DIR = TMP_CFG;
@@ -51,7 +51,9 @@ function withConfig(obj) {
 }
 
 test.after(() => {
-  fs.rmSync(TMP_CFG, { recursive: true, force: true });
+  // 带重试的删除：doctor 用例会在这个配置目录里留下 index/default.db
+  //（Windows 上句柄没关干净时裸 rmSync 会 EBUSY）。
+  removeTree(TMP_CFG);
 });
 
 test("审核4-M1: from='/' 不允许（否则 --yes 会把 mv / /x 下发给引擎）", async () => {
@@ -147,7 +149,8 @@ test("审核1-M1: doctor 对「PATH 上的引擎」不再报假阴性（existsSy
     assert.notEqual(engine.detail, "引擎文件不存在", "裸名不能用 existsSync 判存在（会给出假阴性）");
     if (engine.ok) assert.match(engine.detail, /PATH/, "走 PATH 成功时应说明来源");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    // doctor 会在这个配置目录里建 index/default.db —— 用带重试的删除。
+    removeTree(dir);
   }
 });
 
@@ -165,7 +168,7 @@ test("审核2-M3: doctor 暴露引擎来源；配置路径失效时的静默回�
       "静默引擎替换必须对调用方可见，warnings=" + JSON.stringify(r.warnings)
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTree(dir);
   }
 });
 

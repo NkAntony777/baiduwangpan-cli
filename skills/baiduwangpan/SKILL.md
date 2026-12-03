@@ -25,7 +25,7 @@ credentials:
 - **群聊文件**：列出群组、浏览群内分享库、搜索群文件
 - **结构化输出**：所有命令支持 `--json` 输出，便于程序化解析
 - **内容预览与去重**：`bdp preview` 抽 PDF/ZIP/Office 内容，`bdp dedup` 查重复文件（自动反混淆 md5）
-- **本地全文索引**：`bdp index` + `bdp ask`，中文二元分词 + SQLite FTS5，可搜正文而非仅文件名
+- **本地全文索引**：`bdp index` + `bdp ask`，中文二元分词 + SQLite FTS5，可搜正文而非仅文件名（需 **Node 22.16.0+（22.x）或 24+** —— 内置 SQLite 从 22.16.0 起才带 FTS5）
 - **MCP 接入**：`bdp serve --mcp` 可作为 MCP 服务器运行，工具描述与参数 schema 由客户端自动发现
 - **运行时发现用法**：`bdp help [command] --json` 返回全部命令的 usage/desc/options/examples（结构化）。不确定某命令的用法/参数时先 `bdp help <命令> --json` 查询，不要凭记忆猜测参数
 

@@ -18,10 +18,14 @@ const { spawnSync } = require("node:child_process");
 
 const CLI = path.join(__dirname, "..", "bin", "bdp.js");
 const store = require("../lib/index-store");
-const { makeTempDir } = require("./tmp-helper");
+const { makeTempDir, removeTree } = require("./tmp-helper");
 
 const tmpRoot = makeTempDir("bdp-index-health-", { scope: "file" });
-test.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+// 用 tmp-store 的 removeTree（**带重试**）而不是裸 fs.rmSync ——
+// 这个目录里全是 SQLite 库文件，Windows 上句柄刚关的瞬间仍可能被占，
+// 裸 rmSync 会直接 EBUSY（v1.15.0 的 CI 就红在这里：
+// unlink '.worktrees/...\index\default.db' → EBUSY）。
+test.after(() => removeTree(tmpRoot));
 
 let seq = 0;
 function dbPath() {
@@ -110,7 +114,7 @@ function cliAsk(db, extra = []) {
     timeout: 60000,
     env: { ...process.env, BDP_CONFIG_DIR: cfgDir },
   });
-  fs.rmSync(cfgDir, { recursive: true, force: true });
+  removeTree(cfgDir);
   return r;
 }
 

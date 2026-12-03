@@ -4,6 +4,61 @@
 
 -----
 
+## Unreleased — v1.15.0 发布后 CI 首次变红的修复
+
+> 主题：**v1.15.0 发布后，GitHub Actions 第一次跑就红**（run 47065431175 / commit bfcbfb1：
+> 779 tests / 742 pass / **30 fail** / 7 skipped）。本机（Node v24.20.0）全绿
+> ⇒ **环境差异，不是实现回归**。根因：CI 跑的 Node 22.13 的内置 SQLite **没有 FTS5**。
+
+### 🔧 Node 版本下限修正（根因）
+
+- **`engines.node` 与 CI 的 `node-version` 都写着 `>=22.13`，但 Node 内置 SQLite 从 22.16.0 起才带 FTS5**
+  （`package.json` / `.github/workflows/ci.yml`）。Node 22.13~22.15 建 FTS5 表报
+  `no such module: fts5` ⇒ CI 上 30 条索引相关用例全红（index-store / index-builder /
+  index-health / 检索中文 / 前缀过滤 / schema 判定 / LIKE ESCAPE …）。
+  **实测清单**（`npx node@<ver>` 实跑 `require('node:sqlite')` + `CREATE VIRTUAL TABLE ... USING fts5`）：
+  - ❌ 无 FTS5：22.13.0 / 22.14.0 / 22.15.0 / 22.15.1 / 23.4.0 / 23.6.0 / 23.11.0；
+    23.0.0 连 `node:sqlite` 模块都没有。
+  - ✅ 有 FTS5：22.16.0（SQLite 3.49.1）/ 22.17.0 / 22.18.0 / 22.19.0 / 22.20.0 /
+    24.0.0 / 24.20.0 / 25.0.0 / 25.5.0。
+  - 结论：**带 FTS5 的最低 Node 版本是 22.16.0**；但 **Node 23.x 整条线都没有**
+    （该大版本已 EOL，回补没落到这条线）⇒ `engines.node` 不能写 `>=22.16.0`（那会放行 23.x），
+    改成 **`>=22.16.0 <23.0.0 || >=24.0.0`**。
+  - CI 改成矩阵 `['22.16.0', '24.x']`：**下限 + 当前 LTS** 都跑
+    （只跑新版本 ⇒「只有新版本才过」的回归 CI 抓不到）。
+  - README / CONTRIBUTING / SKILL 包（SKILL.md、reference/authentication.md、
+    reference/commands.md、scripts/setup.ps1、scripts/setup.sh）里的版本说明一并统一。
+
+### 🧱 FTS5 缺失时给出可读错误（不再整屏 SQL 报错）
+
+- `lib/index-store.js` 的 `openIndex()` 此前直接抛裸的 `no such module: fts5`。
+  现在抛**可读**错误（带稳定 code `FTS5_UNSUPPORTED`）：说明「当前 Node 的内置 SQLite 不含 FTS5，
+  需 Node ≥ 22.16.0」+ 下一步（升级 Node；其余命令不受影响）。
+  `bdp index build/status/prune`、`bdp ask`、`bdp doctor`、MCP `bdp_ask` **同一口径**。
+- 新增**自动闸门**：把 `engines.node` 调低 → CI 立刻红（见下 `test/node-engine-floor.test.js`）。
+
+### 🧹 EBUSY：删临时库前句柄必须已关（Windows）
+
+- **根因不是「测试没关句柄」，而是 `openIndex()` 初始化失败时把 DatabaseSync 句柄泄漏了**：
+  FTS5 缺失 → `db.exec()` 抛错 → 异常直接冒出、句柄没关 ⇒ Windows 上那个 `.db` 仍被本进程持有
+  ⇒ 之后删临时目录必然 `EBUSY: resource busy or locked, unlink '...\index\default.db'`。
+  **CI 上那 2 条 EBUSY 正是这个根因的连带效应**（不是独立缺陷）。
+  现在 `openIndex()` 在初始化失败时**先关句柄再抛**（`lib/index-store.js`）。
+- 测试侧同步加固：`test/index-health.test.js` / `test/audit-v1113.test.js` 删临时目录改用
+  `tmp-store.removeTree`（**带重试**），不再用裸 `fs.rmSync`。
+- 索引库结构**未变**（`INDEX_FORMAT_VERSION` 仍是 2，老库继续复用）；若升级后索引表现异常，
+  **重新 `bdp index build` 重建索引**即可。
+
+### 🧪 测试
+
+- 新增 `test/node-engine-floor.test.js`（7 条）：Node 版本下限闸门（engines / CI 矩阵 / 文档三处一致）。
+- 新增 `test/fts5-missing.test.js`（6 条）：FTS5 缺失的可读错误 + 句柄泄漏（EBUSY）回归
+  + CLI / doctor / MCP 同口径（**用夹具模拟缺 FTS5，不依赖任何特定 Node 版本**）。
+- 新增 `test/fixtures/no-fts5.js`：替换 `node:sqlite` 模块的夹具。
+- 测试总数 778 → **791**。
+- `baiduwangpan-skill.zip` 已重建（50,025 字节 / 8 个文件；SKILL.md 与 reference 文档同步更新）。
+
+---
 ## v1.15.0 — 2026-12-03（第二批审核缺陷修复：健壮性 + 卫生 + 发布面）
 
 > 主题：**第二批 28 条缺陷**（发布面 / 健壮性 / 卫生 / 正确性 / 安全护栏）。

@@ -29,7 +29,9 @@ Issue 里最好写清楚：你想解决什么问题、期望的行为、以及�
 
 ## 本地开发环境
 
-- **Node.js ≥ 22.13**（`package.json` 的 `engines` 要求；开发用 24.x 也可以）
+- **Node.js **22.16+（22.x）或 24+**（`package.json` 的 `engines` 要求；开发用 24.x 也可以）
+  —— 下限是 **22.16.0**：Node 内置 SQLite 从这一版起才带 **FTS5**（`bdp index` / `bdp ask` 依赖它），
+  22.13~22.15 与整个 **Node 23.x** 都没有 FTS5。
 - **BaiduPCS-Go 引擎**：仓库根目录的 `BaiduPCS-Go.exe`（Windows）/`BaiduPCS-Go`（macOS/Linux）
   就是实际使用的引擎。`npm install` 的 postinstall 会自动下载；
   若网络不通导致引擎缺失，可从 [BaiduPCS-Go](https://github.com/qjfoidnh/BaiduPCS-Go) Releases 手动下载放进仓库根目录。
