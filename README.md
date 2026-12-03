@@ -188,6 +188,10 @@ bdp gdownload 539478953581833690 954615608563687 -o ./downloads
 | **提示注入防线** | 所有返回值都清洗控制字符与 Unicode 格式字符，正文类字段包上 `<untrusted_file>…</untrusted_file>` 边界标记；错误消息同样净化并中和伪标记 |
 | **凭证默认脱敏** | `bdp config` / `bdp config --json` 默认对 BDUSS/STOKEN 脱敏（`"redacted": true`），仅 `--show-secrets` 才输出原值 |
 | **失败不再伪装成功** | 引擎失败时退出码可能仍是 0，因此成功与否**只看输出文本**：`ls`/`get`/`put` 失败统一以退出码 1 结束，JSON 带 `{"error","errno"}`；`rm`/`rename`/`share set` 未确认即成功同样被堵 |
+| **扫描全失败不再算成功** | `bdp index build` 每个目录都扫失败 ⇒ `ok:false` + 退出码 1 且**不刷新 `indexed_at`**；部分失败 ⇒ `status:"partial"`（`ask`/`doctor` 同步标 `partial`）。`bdp du` 扫描全失败同样报错（`size:0` 不代表目录是空的） |
+| **索引新鲜度单一口径** | `doctor` / `ask` / `index status` / MCP `bdp_ask` 共用 `lib/index-store.js` 的 `indexHealth()`（meta 级「最近一次**完整**构建」的时刻），不再一个读行级、一个读 meta 级 |
+| **size 口径显式标注** | `bdp ls` 的 `size` 取得到 web 权威字节数时是精确值（`sizeIsEstimate:false`），取不到就是**估算值**（`sizeIsEstimate:true` / `sizeSource:"engine-display"`）—— 不要拿估算值做「文件是否被篡改」的严格校验 |
+| **落盘路径以 `savedPath` 为准** | `bdp put` 输出里的 `savedPath` 是**真实落盘路径**；引擎 stdout 那行「保存到网盘路径」实测会漏掉一层目录，bdp 已改写，照它去 `get` 不会扑空 |
 | **md5 反混淆** | 百度返回的 md5 是混淆值 —— 同一内容在不同路径返回值不同，不解密就无法去重。算法移植自 BaiduPCS-Go 源码 |
 | **编码自动识别** | UTF-8 / GBK / Big5 自动判别，中文古籍不再乱码，grep 不再静默漏检 |
 | **二进制守卫** | PDF/zip/图片/音视频不再被当文本读取，直接报错并提示改用 `bdp get` |
@@ -398,6 +402,10 @@ bdp get /文档/大文件.zip --json          # JSON 元信息: {path, localPath
 - **md5 软校验**：百度 `/api/list` 返回的 md5 是**混淆键**（含 `o`/`t` 等非 hex 字符，非内容哈希），无法作为完整性依据；CLI 计算本地 md5 供流水线比对，`md5Obfuscated:true` 标注远端不可信
 - **默认保存位置**：`-o` 指定目录，否则当前目录（与 `gdownload` 一致）
 - 目录下载 / 获取 dlink 失败等边界场景自动回退 BaiduPCS-Go 引擎（无校验/续传）
+- **远端路径不存在 ⇒ 明确失败**：`{"ok":false,"errno":31066}` + **退出码 1**
+  （引擎此时退出码仍是 0、stdout 只有「数据总量: 0B」—— 此前会被报成成功）
+- **`verified` 在所有分支都有定义**：直链下载且校验通过为 `true`；
+  引擎回退 / `--dry-run` / 群文件直下为 `false`（这三条分支不做 size/md5 校验）
 
 ### 多账号 profile（v1.3.0）
 

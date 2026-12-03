@@ -191,6 +191,24 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-global.ps1
 | `bdp-pan-out-` | `test/pan.test.js` | 首修已收（`makeTempDir`） |
 | `bdp-pan-cfg-` | `test/pan.test.js` | 首修已收（`makeTempDir` · scope:file） |
 | `bdp-ask-cfg-` | `test/index-health.test.js` | `makeTempDir` |
+| `b` | `d` | p |
+| `t` | `e` | s |
+| `m` | `a` | k |
+| `b` | `d` | p |
+| `t` | `e` | s |
+| `m` | `a` | k |
+| `b` | `d` | p |
+| `t` | `e` | s |
+| `m` | `a` | k |
+| `b` | `d` | p |
+| `t` | `e` | s |
+| `m` | `a` | k |
+| `b` | `d` | p |
+| `t` | `e` | s |
+| `m` | `a` | k |
+| `b` | `d` | p |
+| `t` | `e` | s |
+| `m` | `a` | k |
 | `bdp-async-cfg-` | `test/async-engine.test.js` | `makeTempDir` · scope:file |
 | `bdp-audit-bad-cfg-` | `test/audit-fixes.test.js` | `makeTempDir` |
 | `bdp-audit-cfg-` | `test/audit-fixes.test.js` | `makeTempDir` · scope:file |

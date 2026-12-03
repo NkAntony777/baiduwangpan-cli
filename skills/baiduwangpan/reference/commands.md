@@ -38,6 +38,13 @@ bdp ls [path]
 - `--json` 返回**结构化** `entries[]`（index/name/path/isDir/size/sizeText/mtime/mtimeText），
   并含 `fileCount` / `dirCount` / `totalText` 汇总
 - 目录不存在时返回 `{"error":"...","errno":31066}` 且**退出码为 1**
+- **`size` 的口径必须看 `sizeIsEstimate`**：引擎表格里的大小是**给人看的展示串**
+  （如 `11.73MB`），反推成字节数必然带误差（实测同一本 EPUB：`ls` 报 12299796，
+  权威值 12294816，**差 4980 字节**）⇒ **不要拿它做「文件是否被篡改」的严格校验**。
+  - 取到 web 权威字节数时：`size` 是**精确值**，`sizeIsEstimate:false`，`sizeSource:"web-api"`
+  - 取不到时：`size` 是**估算值**，`sizeIsEstimate:true`，`sizeSource:"engine-display"`
+  - 顶层 `sizeSource` / `sizeIsEstimate` 给出本次列表整体的口径
+  - 要严格校验请用 `bdp peek` / `bdp get` 的 size（与下载校验链同口径）
 
 ```bash
 bdp ls /
@@ -440,6 +447,7 @@ bdp ask <查询> [--limit N] [-p dir] [--ext ext]
 |:-----|:-----|:-----|
 | `complete` | 索引新鲜（7 天内），结果可直接当作当前网盘的答案 | 命中数 |
 | `stale` | 索引已过期，**结果仍然给出**（命中是真的），但网盘此后的变动未包含在内 | 命中数 |
+| `partial` | 最近一次构建**不完整**（部分目录扫描失败 / 分页截断 / 深度封顶）—— 索引**可用但不完整** | 命中数 |
 | `empty` | 索引建过，但一条内容都没入库（网盘为空或全被过滤）—— **没得查** | `null` |
 | `missing` | 压根没建过索引 —— **没得查** | `null` |
 
@@ -449,6 +457,15 @@ bdp ask <查询> [--limit N] [-p dir] [--ext ext]
   `null` 意味着「没执行检索」。两者必须分开，Agent 才能判断该不该重试。
 - 新鲜度以「最近一次 `bdp index build` 的时刻」为准，不是行级时间戳；
   「7 天」这个阈值由 `lib/index-store.js` 单点定义，`bdp doctor` 与 `bdp ask` 同一口径。
+- **`bdp index build` 的三种结果**（JSON 里的 `status`）：
+  - `complete` —— 全部目录都扫到了；
+  - `partial` —— **部分目录扫描失败 / 分页截断 / 深度封顶**：索引**可用但不完整**，
+    此时 `bdp ask` 的 `indexState` 与 `bdp doctor` 的 `index.state` 都是 `partial`（**不会**说成 complete）；
+  - `failed` —— **每一个目录都扫失败**（例：web 传输挂了 ⇒ `/api/list` 全挂）：
+    `ok:false` + **退出码 1**，**且不写 `indexed_at`** ⇒ 索引与它的新鲜度**保持原样**
+    （老索引不会被一次失败构建「刷新」成 0 小时）。
+- 残缺构建（`partial`）**不刷新** `indexed_at` —— 那份时间戳表示「最近一次**完整**构建」，
+  半新半旧的索引不会被说成全新。
 
 ```bash
 bdp index build /中医 --include 中医
@@ -475,6 +492,11 @@ bdp get /文档/file.zip --json       # JSON 元信息 {size, md5, verified, res
 - **md5**：百度 API 返回的 md5 为混淆键（非内容哈希），CLI 计算本地 md5 供比对，`md5Obfuscated:true` 表示远端不可信
 - 默认保存到当前目录；`-o` 为目录（自动创建）
 - 目录下载/获取 dlink 失败时回退 BaiduPCS-Go 引擎（无校验/续传）
+- **远端路径不存在**时**明确失败**：`{"ok":false,"errno":31066}` + **退出码 1**
+  （引擎此时退出码仍是 0、stdout 只有「数据总量: 0B」—— 此前会被当成成功，
+  只看 `ok` 的调用方会把「没下到」当「下好了」）
+- **`verified` 在所有分支都有定义**：直链下载且校验通过为 `true`；
+  引擎回退 / `--dry-run` / 群文件直下为 `false`（这三条分支都不做 size/md5 校验）
 
 ### put — 上传文件
 
@@ -487,6 +509,13 @@ bdp put ./report.pdf /文档/
 bdp put ./data.csv /学校/数据/
 bdp put ./x.pdf /文档/ --dry-run   # 模拟
 ```
+
+- **落盘路径以 `savedPath` 为准**（= 真实落盘路径）：
+  引擎 stdout 里那行「保存到网盘路径: …」实测会**漏掉一层目录**
+  （提示 `/中医/a.txt`，实际落在 `/中医/子目录/a.txt`）⇒ bdp 已把它改写成真实路径，
+  照提示去 `bdp get` 不会扑空。
+- 同名文件：引擎默认**跳过不覆盖** ⇒ 报 `ok:false`（`reason:"skipped-existing"`），
+  需要覆盖请先 `bdp rm` 远端同名文件。
 
 ### mkdir — 创建目录
 
@@ -582,6 +611,8 @@ bdp du [path] [--depth N] [--top N] [--concurrency N]
   子目录的 `capped`（自身未扫描）/ `partial`（子树未扫全）分别标注
 - **实际占用以 `bdp quota` 为准**；要更准就加大 `--depth`
 - `--progress` 在 stderr 实时输出扫描进度（目录数/文件数/队列/耗时）
+- **扫描全失败 ⇒ 明确失败**：`{"ok":false,"allFailed":true}` + **退出码 1**
+  （此时 `size:0` **不代表目录是空的**，只代表一个字节都没测到；例：web 传输全挂）
 
 ```bash
 bdp du /                          # 顶层分布

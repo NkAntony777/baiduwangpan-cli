@@ -4,6 +4,79 @@
 
 -----
 
+## 未发布 —— 真实端到端复跑暴露的缺陷修复（待独立复核）
+
+> 主题：v1.15.1 发布后，用**真实链路**（netdisk-search 检索 → 交接清单 → bdp transfer → get → 校验落盘）
+> 跑通了一遍，暴露出三类缺陷：**失败被包装成成功**、**size 口径不一致**、**落盘路径与提示不一致**；
+> 复核时又查出**第 4 个**：索引新鲜度在 bdp 内部有**两套口径**。
+> 本轮全部修掉 —— **只做本地提交，未推远端、未发版**（发布由复核通过后另行拍板）。
+
+### 🔴 失败不再被包装成成功
+
+- **`bdp index build`：每个目录都扫失败 ⇒ 曾报 `ok:true` / 退出码 0，且照样刷新 `indexed_at`**
+  （复核实测 `bdp index build "/__no_such_dir_probe__" --json` → exit=0、ok=true、failedDirs=1，
+  而 meta.indexed_at 被刷新 1793698779003 → 1796290781851 ⇒ 一个 749 小时没更新的老索引被「刷新」成 0 小时）。
+  现在：**全失败 ⇒ `ok:false` + 退出码 1**，且**不写 `indexed_at`**（索引与它的新鲜度保持原样）。
+- **部分失败 ⇒ `status:"partial"`**，与 `complete` 明确区分（`ask` / `doctor` 都标 `partial`）；
+  残缺构建**不刷新** `indexed_at` —— 那份时间戳表示「最近一次**完整**构建」，
+  半新半旧的索引不会被说成全新。
+- **`bdp du`：扫描全失败 ⇒ 曾报 `ok:true`**（复核实测 `{"failed":1,"ok":true}`）。
+  现在：`ok:false` + 退出码 1 —— `size:0` **不代表目录是空的**，只代表一个字节都没测到。
+- **`bdp get`：远端路径不存在 ⇒ 曾报 `ok:true`**
+  （复核实测 `{"engine":"pcs","raw":"…数据总量: 0B","ok":true}`，且**没有 verified 键**）——
+  只看 `ok` 的调用方会把「没下到」当「下好了」。
+  现在：`ok:false` + `errno:31066`（FILE_NOT_FOUND）+ 退出码 1；
+  且 **`verified` 在所有分支都有定义**（引擎回退 / `--dry-run` / 群文件直下 = `false`）。
+
+### 🔴 索引新鲜度：统一成一套口径（复核新增的第 4 个缺陷）
+
+- 此前 **doctor 读行级 `MAX(files.indexed_at)`、ask 读 meta 级 `indexed_at`**
+  ⇒ 同一个索引在两个命令下会得出「过期」与「新鲜」**相反**的结论
+  （行级时间戳会被任何一次 upsert 刷成「现在」）。
+- 现在统一为 **meta 级（最近一次完整构建的时刻）**：
+  `lib/index-store.js` 的 `indexHealth()` 是**单一事实来源**，
+  `doctor` / `ask` / `index status` / MCP `bdp_ask` 同口径，并新增 `partial` 状态。
+- 回归测试直接断言「同一索引状态下 doctor 与 ask 的新鲜度结论一致」。
+
+### 🧮 `ls` 的 size：权威字节数 vs 估算值
+
+- 引擎表格里的大小是**给人看的展示串**（`11.73MB`），反推成字节数必然带误差
+  （复核实测同一本 EPUB：`ls` 报 12299796，权威值 12294816，**差 4980 字节**）
+  ⇒ 拿它做预校验会误判「文件被篡改」。
+- 现在：取得到 web 权威字节数就用权威值（`sizeIsEstimate:false` / `sizeSource:"web-api"`），
+  取不到就**显式标注为估算**（`sizeIsEstimate:true` / `sizeSource:"engine-display"`）—— 调用方不会误用。
+
+### 📍 `put` 的保存路径 = 实际落盘路径
+
+- 引擎 stdout 的「保存到网盘路径: X」实测**漏掉一层目录**
+  （提示 `/中医/边界探针.txt`，实际落在 `/中医/2025版药典X测试/边界探针.txt`
+  ／复核实测：提示 `/put-probe.txt`，实际 `/bdp-e2e-verify/put-probe.txt`）⇒ 照提示去 `get` 会扑空。
+- 现在输出里给**真实落盘路径**（`savedPath`），并把引擎那行改写成真实路径。
+
+### 🌐 浏览器传输：`code=0` 交棒 ≠ 「浏览器起不来」（本机实测复现）
+
+- 根因：**同一 user-data-dir 已在跑一个 Chrome 时**，再启动 `chrome.exe` 会**立刻以 code=0 退出**
+  （把命令行转交给已有实例），请求的新调试端口**从未打开**；
+  而那个已有实例照常在**它自己的**端口上提供 DevTools。
+  bdp 此前把「启动器退出」一律当成「浏览器起不来」⇒ 白试 5 个端口后报
+  「浏览器调试端口不可用：已尝试 5 个端口……最后一次错误：浏览器进程已退出（code=0），DevTools 未就绪」。
+- 现在：区分「code=0 交棒」与「code≠0 真崩了」，交棒时**接管**已有实例
+  （扫进程表找同一 profile 的实例，从它的命令行取调试端口）。
+- **绕过办法（仍然有效）**：临时 `bdp config --set webTransport native`（用完可改回 browser）。
+
+### 🧪 测试
+
+- 本轮**未改索引格式**（`INDEX_FORMAT_VERSION` 仍是 2），已有索引继续可用；
+  想让 meta 里的构建状态反映最新一次构建，**重新 `bdp index build`**（重建索引）即可。
+- 新增 `test/failure-truth.test.js`（14 条）、`test/browser-handoff.test.js`（7 条）
+  与 `test/fixtures/fake-truth-preload.js`（可按环境变量编排的假引擎 / 假 web 夹具，全程不触网、不碰真实网盘）。
+- **修复前红、修复后绿**：对同一份新测试暂存源码改动后跑 → 21 条里 **20 条红**（1 条通过）；恢复改动后 **21 条全绿**。
+- 测试总数 791 → **812**。
+- `baiduwangpan-skill.zip` 已重建（51,220 字节 / 8 个文件；`reference/commands.md` 同步更新了
+  `ls` 的 size 口径、`index build` 的三种结果、`get` 的失败语义、`put` 的 `savedPath`、`du` 的全失败语义）。
+
+---
+
 ## v1.15.1 — 2026-12-03（Node 下限修正：带 FTS5 的 Node ≥ 22.16 + CI 矩阵 + FTS5 缺失可读报错）
 
 > 主题：**v1.15.0 发布后，GitHub Actions 第一次跑就红**（run 47065431175 / commit bfcbfb1：

@@ -62,6 +62,9 @@ const TMP_PREFIXES = [
   "bdp-audit1113-",
   "bdp-audit1113-cfg-",
   "bdp-bench-",
+  "bdp-browser-fail-",
+  "bdp-browser-handoff-",
+  "bdp-browser-inuse-",
   "bdp-browser-path-",
   "bdp-cache-test-",
   "bdp-closure-",
@@ -112,6 +115,9 @@ const TMP_PREFIXES = [
   "bdp-shared-test-",
   "bdp-shared-upload-",
   "bdp-tmp-",
+  "bdp-truth-cfg-",
+  "bdp-truth-db-",
+  "bdp-truth-put-",
 ];
 
 /** 台账文件（append-only）与最近一次清扫摘要。 */

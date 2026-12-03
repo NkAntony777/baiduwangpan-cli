@@ -1116,6 +1116,10 @@ cmds.ls = async (args, json) => {
       dirCount: info.dirCount,
       totalText: info.totalText,
       warning: info.warning,
+      // size 口径：**顶层**说明本次列出的大小是不是权威字节数，
+      // 逐条看 entry.sizeIsEstimate / entry.sizeSource。
+      sizeSource: info.sizeSource,
+      sizeIsEstimate: info.sizeIsEstimate,
     }, args);
     return;
   }
@@ -1341,7 +1345,7 @@ cmds.get = async (args, json) => {
     if (args.flags.filename) opts.filename = args.flags.filename;
     if (args.flags.force === true) opts.force = true;
     if (args.flags.dryRun) {
-      const info = { path: filePath, groupDownload: true, dryRun: true, note: "群文件下载（免转存，无 size 校验/断点续传）" };
+      const info = { path: filePath, groupDownload: true, dryRun: true, verified: false, verifiedBy: null, note: "群文件下载（免转存，无 size 校验/断点续传）" };
       // --dry-run 只影响「是否真的改动远端/本地」，**不影响输出通道**（第 25 条）：
       // 文本通道给一句话，JSON 通道给同一份计划 —— 此前这里无论什么通道都吐 JSON。
       if (json || args.flags.jsonFile) { emitJson(info, args); return; }
@@ -1349,7 +1353,7 @@ cmds.get = async (args, json) => {
       return;
     }
     const info = await group.downloadFile(gmatch[1], gmatch[2], opts);
-    if (json || args.flags.jsonFile) emitJson({ path: filePath, groupDownload: true, name: info.name, size: info.size, localPath: redactLocalPaths(info.path), fromUk: info.fromUk, msgId: info.msgId }, args);
+    if (json || args.flags.jsonFile) emitJson({ path: filePath, groupDownload: true, name: info.name, size: info.size, localPath: redactLocalPaths(info.path), fromUk: info.fromUk, msgId: info.msgId, verified: false, verifiedBy: null }, args);
     else console.log(`✅ 群文件已下载 ${info.size} 字节 → ${redactLocalPaths(info.path)}`);
     return;
   }
@@ -1440,7 +1444,18 @@ cmds.put = async (args, json) => {
     if (payload.action) console.error("        " + payload.action);
     return 1;
   }
-  output({ local: r.local, remote: r.remote, ok: true, renamed: r.renamed, raw: r.raw }, json, () => console.log(sanitizeControl(r.raw)));
+  // 输出里的保存路径必须与**实际落盘**一致 —— 引擎 stdout 那行「保存到网盘路径」
+  // 实测会吞掉一层目录（提示 /中医/a.txt，实际落在 /中医/子目录/a.txt），
+  // 照提示去 get 会扑空。pan.upload 已把 raw 里那行改写成真实路径，
+  // 这里再单独打一行权威路径，调用方不用去猜。
+  output(
+    { local: r.local, remote: r.remote, savedPath: r.savedPath || r.remote, ok: true, renamed: r.renamed, raw: r.raw },
+    json,
+    () => {
+      console.log("✅ 已上传到网盘路径: " + sanitizeControl(r.savedPath || r.remote));
+      console.log(sanitizeControl(r.raw));
+    }
+  );
 };
 
 cmds.mkdir = async (args, json) => {
@@ -1543,6 +1558,19 @@ cmds.du = async (args, json) => {
       process.stderr.write("[du] 已扫描 " + p.scannedDirs + " 目录 / " + p.files + " 文件 / 队列 " + p.pending + " / " + (p.elapsedMs / 1000).toFixed(1) + "s\n");
     } : undefined,
   });
+  // 全部目录都扫失败 ⇒ **什么都没测到**，不能拿 size=0 当「这个目录是空的」。
+  // （例：web API 传输挂了 ⇒ /api/list 全挂 ⇒ 扫描必然全失败）
+  if (result.allFailed) {
+    const msg =
+      "容量统计失败：所有目录扫描均失败（" + result.failed + " 个目录）—— " +
+      "本次没有统计到任何数据（size=0 不代表目录为空）";
+    if (json || args.flags.jsonFile) {
+      emitJson({ ...result, ok: false, error: msg, reason: "scan-all-failed" }, args);
+    } else {
+      console.error("[ERROR] " + msg);
+    }
+    return 1;
+  }
   if (json || args.flags.jsonFile) {
     emitJson(result, args);
     return;
@@ -2298,14 +2326,27 @@ cmds.index = async (args, json) => {
     if (!handle) return 1;
     try {
       const st = store.status(handle);
+      // 新鲜度口径：**与 ask / doctor 完全一致**（同一个 store.indexHealth）。
+      const health = store.indexHealth(handle);
       // 索引库是**本地绝对路径**（含 Windows 用户名）—— 与信封统一出口脱敏口径一致。
       const safeSt = { ...st, path: redactLocalPaths(st.path || "") };
-      if (json || args.flags.jsonFile) { emitJson(safeSt, args); return; }
+      const payload = {
+        ...safeSt,
+        lastIndexedAt: health.builtAt,
+        indexState: health.state,
+        indexAgeHours: health.ageHours,
+        indexFresh: health.fresh,
+        indexPartial: health.partial,
+      };
+      const note = store.healthNote(health);
+      if (note) payload.note = note;
+      if (json || args.flags.jsonFile) { emitJson(payload, args); return; }
       console.log('索引文件  ' + safeSt.path);
       console.log('已索引    ' + st.files + ' 个文件');
       console.log('正文大小  ' + formatSize(st.contentBytes));
       console.log('数据库    ' + formatSize(st.dbBytes));
-      if (st.lastIndexedAt) console.log('最近索引  ' + new Date(st.lastIndexedAt).toISOString());
+      console.log('索引状态  ' + health.state + (health.ageHours !== null ? '（' + health.ageHours + ' 小时前）' : ''));
+      if (note) console.log('⚠️  ' + note);
     } finally { handle.close(); }
     return;
   }
@@ -2349,8 +2390,31 @@ cmds.index = async (args, json) => {
     throw e;
   }
   const safeR = { ...r, indexPath: redactLocalPaths(r.indexPath || "") };
-  if (json || args.flags.jsonFile) { emitJson(safeR, args); return; }
-  console.log('✅ 索引完成');
+  // 全失败 ⇒ **明确失败**（ok=false + 非 0 退出码）。
+  // 此时 builder **没有写 indexed_at** ⇒ 索引的新鲜度保持原样
+  // （老索引不会被一次失败构建「刷新」成 0 小时）。
+  if (r.status === 'failed') {
+    const msg =
+      '索引构建失败：所有目录扫描均失败（' + r.failedDirs + ' 个目录）—— ' +
+      '本次没有索引任何内容，索引未被刷新（indexed_at 保持不变）';
+    if (json || args.flags.jsonFile) {
+      emitJson({ ...safeR, ok: false, error: msg, reason: 'scan-all-failed' }, args);
+    } else {
+      console.error('[ERROR] ' + msg);
+    }
+    return 1;
+  }
+  // 残缺构建：索引**可用但不完整** —— 必须与 complete 明确区分（ask/doctor 会看到 partial）
+  const note = r.status === 'partial'
+    ? '索引构建不完整（部分目录扫描失败 / 分页截断 / 深度封顶）—— 索引只覆盖了网盘的一部分；' +
+      'ask / doctor 会把该索引标成 partial，不会说成 complete。'
+    : undefined;
+  if (json || args.flags.jsonFile) {
+    emitJson(note ? { ...safeR, ok: true, note } : { ...safeR, ok: true }, args);
+    return;
+  }
+  if (note) console.log('⚠️  ' + note);
+  console.log(r.status === 'partial' ? '⚠️  索引构建完成（不完整）' : '✅ 索引完成');
   console.log('  扫描文件  ' + r.scannedFiles + ' 个');
   console.log('  新增索引  ' + r.indexed + ' 个（跳过未变 ' + r.skipped + '）');
   console.log('  正文总量  ' + formatSize(r.contentBytes));
@@ -2395,11 +2459,9 @@ cmds.ask = async (args, json) => {
     });
     // 过期索引：结论仍然成立，但必须说明来源已降级 ——
     // 不能把旧索引的结果说成「当前网盘的完整答案」。
-    const note = health.state === 'stale'
-      ? '索引已超过 ' + Math.round(health.maxAgeMs / 86400000) + ' 天（最后索引于 '
-        + (health.ageHours === null ? '未知时间' : health.ageHours + ' 小时前')
-        + '），结果来自过期索引，网盘此后的变动未包含在内；请重新运行 bdp index build。'
-      : undefined;
+    // 降级说明（stale / partial）—— **与 MCP 侧同一份文案**（store.healthNote）：
+    // 两侧各写一份 ⇒ 同一个索引在 CLI 与 MCP 下说法不同。
+    const note = store.healthNote(health);
     if (json || args.flags.jsonFile) {
       const markedHits = hits.map((h) => (h && typeof h.snippet === "string"
         ? { ...h, snippet: markUntrusted(h.snippet) }
