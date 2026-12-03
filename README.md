@@ -34,6 +34,8 @@
 - **🧹 重复文件清理** — `bdp dedup` 先按 size 粗筛再按 md5 精算，自动破解百度的 md5 混淆
 - **👁️ 全类型预览** — `bdp preview` 抽取 PDF 文本层（中文 CID 字体可还原）、ZIP 中央目录、DOCX/XLSX 正文
 - **🔎 本地全文索引** — `bdp index` + `bdp ask`，中文二元分词 + SQLite FTS5，零外部依赖。
+  索引**按 profile 隔离**（每个账号一份，互不串味）—— v1.15.0 起生效，
+  升级后请**重新 `bdp index build`**（旧的 `<数据根>/index/default.db` 不会被自动复用）。
   索引状态分四档并**与查询结果分开**：`complete` / `stale`（过期，结果照给但标明来源已降级）/
   `empty` / `missing`（没得查，`total` 为 `null` 而不是 `0`）
 
@@ -228,6 +230,7 @@ bdp organize [path] --by type|year|source   内容整理归类 (默认只出计�
                               [--target /归档] [--layout type-year] [--apply --yes]
 bdp index build [path]          建立本地全文索引 [--include a,b] [--no-extract]
 bdp index status                查看索引状态 (索引在 ~/.bdp/index/)
+                              ⚠️ v1.15.0 起索引按 profile 隔离 —— 升级后需重新 bdp index build
 bdp ask <查询>                  检索网盘正文 [--limit N] [-p dir] [--ext ext]
 bdp get <path> [-o dir]          下载文件 (直链分块, size 校验, 断点续传)
                                   [--resume] [--force] [--progress] [--no-verify-size] [--dry-run]

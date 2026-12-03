@@ -1255,7 +1255,7 @@ cmds.peek = async (args, json) => {
   const info = await pan.peek(filePath);
   const marked = { ...info, preview: info.preview ? markUntrusted(info.preview) : info.preview };
   output(marked, json, (d) => {
-    console.log(`Path:   ${d.path}`);
+    console.log(`Path:   ${sanitizeControl(d.path)}`);
     console.log(`Size:   ${d.size ? formatSize(d.size) : "unknown"}`);
     console.log(`Type:   ${d.type || (d.isDir ? "directory" : "unknown")}`);
     console.log(`Dlink:  ${d.dlink ? "✅" : "❌"}`);
@@ -1264,7 +1264,7 @@ cmds.peek = async (args, json) => {
     if (d.localCtime) console.log(`Local:  ${new Date(d.localCtime * 1000).toISOString()}`);
     if (d.preview) {
       console.log(`\n── Preview ──`);
-      d.preview.forEach((l) => console.log(l));
+      d.preview.forEach((l) => console.log(sanitizeControl(l)));
     }
   });
 };
@@ -1335,7 +1335,7 @@ cmds.get = async (args, json) => {
   if (info.dryRun) {
     const verb = info.action === "skip" ? "跳过（已存在且大小一致）" : info.action === "resume" ? "续传" : "下载";
     // 与 JSON 分支同口径（信封统一脱敏）：文本分支不得打印未脱敏的本机路径
-    console.log(`[dry-run] ${verb}: ${info.path} (${info.size != null ? formatSize(info.size) : "大小未知"}) → ${redactLocalPaths(info.localPath)}`);
+    console.log(`[dry-run] ${verb}: ${sanitizeControl(info.path)} (${info.size != null ? formatSize(info.size) : "大小未知"}) → ${redactLocalPaths(info.localPath)}`);
     return;
   }
 
@@ -1492,7 +1492,7 @@ cmds.quota = async (args, json) => {
     console.log(`总空间: ${formatSize(d.total)}`);
     console.log(`已用:   ${formatSize(d.used)} (${d.ratio.toFixed(2)}%)`);
     console.log(`剩余:   ${formatSize(d.free)}`);
-    if (d.username) console.log(`用户:   ${d.username}`);
+    if (d.username) console.log(`用户:   ${sanitizeControl(d.username)}`);
   });
 };
 
@@ -1534,7 +1534,7 @@ cmds.recycle = async (args, json) => {
       if (d.count === 0) { console.log("回收站为空"); return; }
       console.log(`${d.count} 项回收站内容:`);
       d.items.forEach((it) => {
-        console.log(`  [${it.index}] ${it.path}  ${it.size != null ? formatSize(it.size) : "-"}  ${it.remainDays != null ? "剩余" + it.remainDays + "天" : ""}  fs_id:${it.fsId}`);
+        console.log(`  [${it.index}] ${sanitizeControl(it.path)}  ${it.size != null ? formatSize(it.size) : "-"}  ${it.remainDays != null ? "剩余" + it.remainDays + "天" : ""}  fs_id:${sanitizeControl(it.fsId)}`);
       });
     });
   } else if (action === "restore") {
@@ -1581,7 +1581,7 @@ cmds.mv = async (args, json) => {
   const dst = args._[1];
   if (!src || !dst) usageFail(args, json, "Usage: bdp mv <src> <dst>");
   const r = await pcsExtra.mv(src, dst);
-  output(r, json, () => console.log(`✅ ${r.op === "rename" ? "已重命名" : "已移动"}: ${src} → ${dst}`));
+  output(r, json, () => console.log(`✅ ${r.op === "rename" ? "已重命名" : "已移动"}: ${sanitizeControl(src)} → ${sanitizeControl(dst)}`));
 };
 
 cmds.rename = async (args, json) => {
@@ -1614,7 +1614,7 @@ cmds.cp = async (args, json) => {
   const dst = args._[1];
   if (!src || !dst) usageFail(args, json, "Usage: bdp cp <src> <dst>");
   const r = await pcsExtra.cp(src, dst);
-  output(r, json, () => console.log(`✅ 已拷贝: ${src} → ${dst}`));
+  output(r, json, () => console.log(`✅ 已拷贝: ${sanitizeControl(src)} → ${sanitizeControl(dst)}`));
 };
 
 cmds.offline = async (args, json) => {
@@ -1641,7 +1641,7 @@ cmds.offline = async (args, json) => {
     output(r, json, (d) => {
       console.log(`${d.count} 个离线任务:`);
       d.tasks.forEach((t) => {
-        console.log(`  [${t.index}] ${t.name}  ${formatSize(t.size)}  ${t.status}  taskId:${t.taskId}`);
+        console.log(`  [${t.index}] ${sanitizeControl(t.name)}  ${formatSize(t.size)}  ${t.status}  taskId:${sanitizeControl(t.taskId)}`);
       });
     });
   } else {
@@ -1731,7 +1731,7 @@ cmds.share = async (args, json) => {
     output(r, json, (d) => {
       console.log(`${d.count} 个分享（来源: ${d.source || "engine"}${d.total ? " / 共 " + d.total : ""}）:`);
       d.shares.forEach((s) => {
-        console.log(`  [${s.index}] ${s.link}${s.pwd ? `  提取码: ${s.pwd}` : ""}  shareId:${s.shareId}  ${s.expireText || ""}`);
+        console.log(`  [${s.index}] ${sanitizeControl(s.link)}${s.pwd ? `  提取码: ${sanitizeControl(s.pwd)}` : ""}  shareId:${sanitizeControl(s.shareId)}  ${sanitizeControl(s.expireText || "")}`);
       });
     });
   } else {
@@ -1768,7 +1768,7 @@ cmds.groups = async (args, json) => {
     console.log(`${list.length} groups:\n`);
     list.forEach((g, i) => {
       // 群名是**远端可控**的 —— 必须过 sanitizeControl
-      console.log(`  [${i}] ${sanitizeControl(g.name)}  (gid: ${g.gid})`);
+      console.log(`  [${i}] ${sanitizeControl(g.name)}  (gid: ${sanitizeControl(g.gid)})`);
     });
   });
 };
@@ -1781,8 +1781,11 @@ cmds.gshares = async (args, json) => {
     console.log(`${list.length} shares in group ${gid}:\n`);
     list.forEach((s, i) => {
       // 群分享名是**远端可控**的 —— 必须过 sanitizeControl
-      console.log(`  [${i}] ${sanitizeControl(s.name)} ${s.isDir ? "[DIR]" : ""}  ${formatSize(s.size)}  fs_id:${s.fsId}`);
-      console.log(`      shared by: ${s.fromUser}  msg_id:${s.msgId}`);
+      console.log(`  [${i}] ${sanitizeControl(s.name)} ${s.isDir ? "[DIR]" : ""}  ${formatSize(s.size)}  fs_id:${sanitizeControl(s.fsId)}`);
+      // 分享者昵称（fromUser）与 msg_id 同样来自远端 —— 也必须过 sanitizeControl
+      // （复核指出：此前同一循环里 s.name 净化了、s.fromUser 没有 ⇒ 昵称里的
+      //  ESC 字节仍能劫持终端。）
+      console.log(`      shared by: ${sanitizeControl(s.fromUser)}  msg_id:${sanitizeControl(s.msgId)}`);
     });
   });
 };
@@ -1827,7 +1830,7 @@ cmds.gls = async (args, json) => {
     result.files.forEach((f) => {
       const dir = f.isDir ? "[DIR] " : "      ";
       // 群文件名是**远端可控**的 —— 必须过 sanitizeControl
-      console.log(`  ${dir}${sanitizeControl(f.name)}  ${formatSize(f.size)}  fs_id:${f.fsId}`);
+      console.log(`  ${dir}${sanitizeControl(f.name)}  ${formatSize(f.size)}  fs_id:${sanitizeControl(f.fsId)}`);
     });
   }
 };
@@ -1854,7 +1857,7 @@ cmds.gtree = async (args, json) => {
     result.tree.forEach((n) => {
       const dir = n.isDir ? "[DIR] " : "      ";
       // 群文件路径/名是**远端可控**的 —— 必须过 sanitizeControl
-      console.log(`  ${dir}${sanitizeControl(n.path || n.name)}  ${formatSize(n.size)}  fs_id:${n.fsId}`);
+      console.log(`  ${dir}${sanitizeControl(n.path || n.name)}  ${formatSize(n.size)}  fs_id:${sanitizeControl(n.fsId)}`);
     });
   }
 };
@@ -1958,7 +1961,7 @@ cmds.gsearch = async (args, json) => {
     result.results.forEach((r) => {
       const dir = r.isDir ? "[DIR] " : "      ";
       // 群文件路径/名是**远端可控**的 —— 必须过 sanitizeControl
-      console.log(`  ${dir}${sanitizeControl(r.path || r.name)}  ${formatSize(r.size)}  fs_id:${r.fsId}`);
+      console.log(`  ${dir}${sanitizeControl(r.path || r.name)}  ${formatSize(r.size)}  fs_id:${sanitizeControl(r.fsId)}`);
     });
     if (result.timedOut) {
       console.error(`⚠️  搜索超时（${Math.round(opts.timeoutMs / 1000)}s），已返回部分结果（complete:false, partial:true）。重跑或增大 --timeout / 用 --all-results 不限时`);

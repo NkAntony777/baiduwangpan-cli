@@ -125,7 +125,12 @@ Draft 表示"方向认可但还没准备好合并"，不丢人 —— 藏起来�
 
 ## 发布产物：baiduwangpan-skill.zip
 
-`skills/baiduwangpan/` 会打包成 `baiduwangpan-skill.zip` 随包分发。
+`skills/baiduwangpan/` 会打包成 `baiduwangpan-skill.zip`。
+
+这个 zip 是**仓库内资产**，作为 [GitHub Releases](https://github.com/NkAntony777/baiduwangpan-cli/releases) 的附件供人下载安装，
+**不随 npm 包分发** —— `package.json` 的 `files` 字段里没有它（实测 `npm pack --dry-run` 的清单里不含任何 zip）。
+（选这个口径而不是把它塞进 npm 包：npm 包里多一个二进制资产对 `postinstall` 没用，
+反而让包体积与发布审核面变大；skill zip 的实际消费路径是 Releases 附件下载。）
 
 ```bash
 python scripts/build-skill-zip.py

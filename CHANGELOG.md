@@ -106,13 +106,46 @@
 - 新增 `test/audit-batch2-b.test.js`（9 条）：gtree 并发限流 + cache clear 只删自己的条目 + gid 编码。
 - 新增 `test/audit-batch2-c.test.js`（10 条）：浏览器 profile 隔离 + 端口重试。
 - 新增 `test/audit-batch2-d.test.js`（16 条）：技能脚本引擎检测 + 全局同步清单。
-- 新增 `test/audit-batch2-e.test.js`（CLI 层：终端净化 / config --set / serve --port / get 落盘 / dry-run 语义）。
-- 新增 `test/audit-batch2-f.test.js`（库层：du 深度 / 截断标记 / 空文件 / tail 行数）。
-- 新增 `test/audit-batch2-main.test.js`（17 条）：索引两处正确性 + ask 前缀 + 环境变量口径 +
+- 新增 `test/audit-batch2-e.test.js`（26 条）：CLI 层：终端净化 / config --set / serve --port / get 落盘 / dry-run 语义。
+- 新增 `test/audit-batch2-f.test.js`（16 条）：库层：du 深度 / 截断标记 / 空文件 / tail 行数。
+- 新增 `test/audit-batch2-main.test.js`（19 条）：索引两处正确性 + ask 前缀 + 环境变量口径 +
   安全护栏 + 弱断言闸门 + README 残余风险。
+- 新增 `test/audit-batch2-r2.test.js`（15 条）：复核返工轮：终端净化补漏 / ReDoS 加固 /
+  CHANGELOG 条数自检 / skill zip 分发口径 / 索引重建提示。
 - 新增 `test/postinstall-assets.test.js`（8 条）：EXPECTED_SHA256 信任根表与资产名一致性。
-- 测试总数 643 → **763**。
+- 测试总数 643 → **778**。
 - `baiduwangpan-skill.zip` 已重建（49,827 字节 / 8 个文件；SKILL.md 与 reference 文档同步更新）。
+
+### 🔁 复核返工（独立复核挑出的 4 处收尾项）
+
+- **终端净化仍有漏网**（`bin/bdp.js`）：`gshares` 输出里的**分享者昵称** `fromUser`（远端可控）
+  直接拼进了 `console.log` —— 同一循环里 `s.name` 净化了、`fromUser` 没有。
+  现在 `fromUser` 与 `s.name` 走同一个 `sanitizeControl`。
+  **顺带自查发现并一并补上的同类漏网**（都是远端可控、此前未过净化）：
+  `gshares` 的 `msg_id`、三个群命令的 `fs_id`、`groups` 的 `gid`、`quota` 的 `username`、
+  `recycle` 的条目路径与 `fs_id`、`offline` 的任务名与 `taskId`、`peek` 的路径与预览行、
+  `get --dry-run` 的远端路径、`mv`/`cp` 的源/目标、`share list` 的分享链接与提取码。
+- **ReDoS 护栏可被绕过**（`lib/guard.js`）：旧启发式只查「分组内含量词」，于是
+  `(a|a)*b` 这类「同层可重叠交替 + 外层量词」被放行 —— 复核实测
+  `new RegExp("(a|a)*b").test("a".repeat(50)+"c")` 耗时 **87 秒**（进程被卡死）。
+  可达路径真实存在：`bdp search --regex` 的客户端二次过滤，输入是**远端文件名**。
+  现在：① 启发式扩到「分支字面前缀重叠 / 可空 / 首字符集相交」，`(a|a)*b`、`(a|ab)*b`、
+  `(a|)*b` 全部拦下，而 `(a|b)*` 这类无重叠的不误杀；
+  ② **再执行超时兜底** —— 正则匹配放进 worker 线程跑 + 硬超时
+  （`BDP_REGEX_TIMEOUT_MS`，默认 2000ms），超时即中止并报明确错误。
+  静态检查必然有漏网形态（实测 `a{1,9}`×12 不被拦但执行 77 秒），这层兜底才是保底。
+  `bdp grep` 的 pattern 同样是用户正则，现在也走同一套护栏。
+- **CHANGELOG 条数写错**：本节写的「audit-batch2-main.test.js（17 条）」实际是 19 条
+  （audit-batch2-e/-f 当时也没标条数）。现在三个文件的条数都按实际写对，
+  并加**自动闸门**：CHANGELOG 里声明的条数与实际不符立即红。
+- **skill zip 分发说明与实际不符**（`.gitignore` / `CONTRIBUTING.md`）：
+  文档说「随 npm 包分发」，但 `package.json` 的 `files` 字段**不含它**
+  （实测 `npm pack --dry-run` 清单里没有任何 zip）。
+  **本次选择改文档口径**（而不是把它塞进 npm 包）：zip 的真实去向是 **GitHub Releases 附件**，
+  供人下载安装；npm 包里多一个二进制资产对 `postinstall` 没用，反而让包体积与发布审核面变大。
+  现在 `.gitignore` 与 `CONTRIBUTING.md` 都写清「仓库内资产、不随 npm 包分发」，并加了断言。
+- **README 补升级提示**：索引改为按 profile 隔离后，旧账号的 `<数据根>/index/default.db`
+  不会被自动复用 ⇒ 升级后需**重新 `bdp index build`**。README 与本节各写一句。
 
 ---
 

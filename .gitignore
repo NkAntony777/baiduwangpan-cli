@@ -28,8 +28,8 @@ _p.patch
 .worktrees/
 .wt/
 
-# skill zip 是**要发布**的产物（随 npm 包分发），单独放行 ——
-# 上面的 *.zip 规则对它无效只是因为它**已被跟踪**（git 忽略规则
-# 只对未跟踪文件生效），显式放行是为了让意图明确：
-# 将来若有人删掉再 `git add`，它仍能被加回来。
+# skill zip 是**仓库内资产**（GitHub Releases 的附件，供 Agent 手动下载安装），
+# **不随 npm 包分发** —— package.json 的 files 字段里没有它（实测 npm pack 清单不含）。
+# 上面的 *.zip 规则对它无效只是因为它**已被跟踪**（git 忽略规则只对未跟踪文件生效），
+# 显式放行是为了让意图明确：将来若有人删掉再 `git add`，它仍能被加回来。
 !baiduwangpan-skill.zip
