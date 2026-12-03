@@ -4,7 +4,7 @@
 
 -----
 
-## Unreleased — v1.15.0 发布后 CI 首次变红的修复
+## v1.15.1 — 2026-12-03（Node 下限修正：带 FTS5 的 Node ≥ 22.16 + CI 矩阵 + FTS5 缺失可读报错）
 
 > 主题：**v1.15.0 发布后，GitHub Actions 第一次跑就红**（run 47065431175 / commit bfcbfb1：
 > 779 tests / 742 pass / **30 fail** / 7 skipped）。本机（Node v24.20.0）全绿
@@ -57,6 +57,14 @@
 - 新增 `test/fixtures/no-fts5.js`：替换 `node:sqlite` 模块的夹具。
 - 测试总数 778 → **791**。
 - `baiduwangpan-skill.zip` 已重建（50,025 字节 / 8 个文件；SKILL.md 与 reference 文档同步更新）。
+
+### 📌 升级提示（本次唯一的破坏性变化）
+
+- **`engines.node` 由 `>=22.13` 改为 `>=22.16.0 <23.0.0 || >=24.0.0`**：
+  Node 内置 SQLite 从 **22.16.0** 起才带 FTS5，22.13~22.15 与**整个 23.x 都没有**
+  ⇒ 那些版本上 `bdp index build` / `bdp ask` 无法建索引。装不上就升级 Node
+  （22.16+ 或 24+），其余命令在旧 Node 上仍可用，只是索引功能不可用。
+- 版本号 bump 到 **1.15.1**（package.json / package-lock / SKILL.md frontmatter / 文档 `meta.version` 示例）。
 
 ---
 ## v1.15.0 — 2026-12-03（第二批审核缺陷修复：健壮性 + 卫生 + 发布面）
