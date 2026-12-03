@@ -226,10 +226,11 @@ bdp serve --json       # 查看 MCP 模式信息（不启动）
 
 ```bash
 --json            # 结构化 JSON 输出（Agent 首选）
---json-file <p>   # JSON 写入文件（UTF-8，绕过控制台编码）
+--json-file <p>   # JSON 写入文件（UTF-8，绕过控制台编码）—— 对所有命令都真写文件；
+                   # 该命令没有 JSON 输出时明确报错并退出码非 0
 --legacy-json     # 输出裸数组（旧版兼容）
 --verbose         # 进度/日志只写 stderr（bdp error：附带 internalDetail）
---profile <name>  # 切换账号 profile
+--profile <name>  # 切换账号 profile（**必须已存在**；拼错会报错，不再静默建号）
 ```
 
 ### 切换配置（`bdp config --set`）
@@ -370,6 +371,9 @@ bdp organize [path] --by type --apply --yes   # 执行（真实移动网盘文�
    `bdp_remove` 必须显式 `confirm:true`，且会校验引擎是否真的执行成功（不会谎报已删除）。
 9. **统一响应信封**（v1.9.0）：所有 `--json` 输出都带 `meta`（`command`/`version`/`profile`/`elapsedMs`），
    MCP 工具结果同样带。**它只追加字段**，既有字段名一个没变 —— 用它判断「跑的是哪条命令、什么版本、哪个账号」。
+   操作信封顶层还带 **`ok`**（成功 `true` / 失败 `false`）—— **直接读 `ok` 判断成败**，
+   不要靠「顶层字段名各不相同」去猜。例外：`bdp error`（查表，返回错误码描述本身）与
+   返回裸数组的历史接口（`groups`/`gshares`/`--legacy-json`/`share cancel`）没有 `ok`。
 10. **错误码是结构化的**：`bdp error <code> --json` 与 MCP `bdp_error` 返回同一份结构 ——
    `code`（数值）/ `codeText`（原样保留的输入文本，恒为字符串）/ `name` / `description` / `severity` / `retryable` / `action`。
    **`bdp error` 的 code 取值规则**：只接受 `31066`（纯数字）/ `errno=31066` / `errno = -3` 三种写法；

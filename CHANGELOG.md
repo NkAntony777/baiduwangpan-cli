@@ -4,6 +4,122 @@
 
 -----
 
+## 未发布 — 2026-12-03（第一批审核缺陷修复）
+
+> 主题：**两份审核报告合并去重后的第一批 28 条缺陷**（A1-A3 / B1-B9 / C1-C10 / D1-D4 / E1-E2）。
+> 每条都配了「修复前红、修复后绿」的回归测试。
+
+### 🔒 安全与凭据
+
+- **`bdp profile list --json` 明文吐出 BDUSS**（`lib/config.js` / `bin/bdp.js`）：BDUSS 就是完整的
+  网盘会话凭据，而 `--json` 是 Agent 优先调用的通道 —— 密钥会直接进上下文与上游日志。
+  现在列表里的凭证一律掩码为 `"***set***"`，并在信封出口加了一层**按键兜底掩码**
+  （`bduss`/`stoken`/`cookie`）。
+- **`maskSecret` 保留凭证前 10 + 后 4 字符**（`bin/bdp.js`）：BDUSS/STOKEN 的开头是固定的账号
+  标识前缀，结尾几位又能把候选空间砍掉几个数量级 —— 等于**部分**泄漏了会话密钥。
+  现在统一为**不可还原**的 `"***set***"`（不泄漏长度与头尾）。
+- **错误消息不做凭证值级脱敏**（`lib/sanitize.js`）：引擎 stderr / HTTP 错误体里的完整 BDUSS
+  会一路进 CLI 输出、JSON 信封、`--json-file` 产物。现在做**值级**脱敏
+  （注册表 + 惰性读当前配置 + `BDUSS=`/`cookie:`/`Bearer` 形态兜底），替换标记固定 `***`。
+- **ACL 收紧在同进程第二次保存后失效**（`lib/file-perm.js` / `lib/config.js`）：缓存按路径记账，
+  而配置是「写临时文件 → rename」的原子写，rename 出来的文件**没有**之前收紧过的 ACL
+  （ACL 跟着 inode 走）。实测第二次 `config.save()` 后 ACL 退回继承态（`Authenticated Users:(I)(M)`），
+  而 `bdp --profile svip login --bduss … --stoken …` 恰好在一次进程里保存两次。
+  现在收紧动作发生在**临时文件**上（rename 后 ACL 一并带过去），并按**文件身份**
+  （inode+mtime+size）核对缓存，文件被换过就重新收紧。
+- **ACL 收紧失败被 `catch {}` 静默吞掉**（`lib/config.js` / `bin/bdp.js`）：用户以为凭证被保护了，
+  实际上同机其他用户仍能读。现在失败**必须可见**（stderr 告警）。
+- **索引库本地绝对路径未脱敏**（`bin/bdp.js` / `lib/mcp.js`）：Windows 用户名与目录结构会泄出去。
+  现在 CLI 与 MCP 共用同一份脱敏出口（`lib/sanitize.js` 的 `redactEnvelopePaths`）。
+
+### 🔧 修复
+
+- **手动 `bdp login` 根本不登录引擎**（`bin/bdp.js`）：全盘操作（ls/search/get/put/mv/rm/quota/…）
+  全走引擎，引擎只认自己的活动账号 —— 按 SKILL.md 推荐方式登录的用户，第一次 `bdp ls` 就报
+  `errno -6 请重新登录`，而错误码给的处置建议正是那条修不好它的命令。
+  现在**手动登录也会同步引擎**（与浏览器登录同一条路径），同步结果以 `engine: {ok, reason?}` 下发。
+- **多账号 profile 对引擎无效**（`lib/config.js` / `lib/pan.js`）：多个账号共用引擎的
+  `pcs_config.json`，后登录的会**覆盖**前一个 —— `--profile B rm` 实际删的是账号 A 的文件。
+  现在每个 profile 有**独立的引擎配置目录**（`<配置目录>/engine/<profile>`，
+  经 `BAIDUPCS_GO_CONFIG_DIR` 注入）；没有激活 profile 时沿用引擎默认目录（单账号用户升级不失效）。
+- **`--profile` 拼错名字会新建并激活一个空 profile**（`lib/config.js` / `bin/bdp.js`）：
+  用户以为切到了另一个账号，实际所有命令都还在用全局账号；空 profile 还会**继承全局凭证**
+  显示「已登录」。现在拼错**直接报错**、空 profile **不继承全局凭证**、
+  profile 名走白名单（拒绝 `__proto__` 等危险名与路径穿越字符）。
+- **`bdp put` 三种失败全报 `ok: true`**（`lib/pan.js` / `bin/bdp.js`）：同名跳过（引擎默认
+  `u_policy=skip`，退出码 0）、上传失败（`上传失败文件数: N`）、本地文件不存在（错误在 stderr，
+  退出码 1）—— 三种都报成功。用户以为新版传上去了，网盘上还是旧文件。
+  现在三种都 `ok:false` + **退出码非 0** + 可读原因（`reason`/`action` 可机读）。
+- **引擎 `upload` 的末参是目标目录**（上游 `RunUpload(localPaths, savePath, opt)`）：
+  `bdp put a.pdf /文档/b.pdf` 实际落在 `/文档/b.pdf/a.pdf`，而返回的 `remote` 写着 `/文档/b.pdf`。
+  现在按「目录 + 文件名」拆分，上传后必要时 `mv` 改名，返回**真实**远端路径。
+- **`bdp get` 对 ≥2GiB 的文件必定报错**（`lib/pan.js`）：md5 校验是整文件 `readFileSync`，
+  Node 24 上 ≥2GiB 直接抛 `ERR_FS_FILE_TOO_LARGE`。改成 `createReadStream` 分块，
+  内存占用与文件大小无关。
+- **`verified: true` 是硬编码**（`lib/pan.js`）：哪怕 `--no-verify-size` 关掉了校验、
+  哪怕远端 md5 是百度的混淆值，返回值依然声称「已验证」。现在 `verified` 反映**真实做过的校验**，
+  另给 `verifiedBy`（`size`/`md5`/`size+md5`/null）。
+- **dlink 过期后新链不回写**（`lib/pan.js`）：7 块里过期后 5 次多余失败、6 次 `locate`
+  （应为 1 次失败、2 次 locate）。现在新链**回写共享引用**，后面的分块直接用新链。
+- **`bdp get` 的本地文件名没做 Windows 保留名净化**（`lib/pan.js` / 新增 `lib/safe-name.js`）：
+  网盘里的 `CON.txt` 会让下载直接失败（`curl -o CON` 把字节写到控制台）。
+  现在与群文件下载**共用同一份**净化规则（保留设备名 / NTFS ADS 流 / 路径穿越 / 控制字符）。
+- **`--json-file` 对 17 条命令静默失效**（`bin/bdp.js`）：成功路径不写文件、退出码仍是 0，
+  而失败路径反而写文件 —— 语义完全反了。现在**所有命令都真写文件**；
+  该命令没有 JSON 输出时**明确报错且退出码非 0**（错误信封同样写进文件）。
+- **参数类错误没有信封**（`bin/bdp.js`）：未知命令/缺参数/未知选项只写 stderr，
+  `bdp lst --json` 的 stdout 是**整屏 HELP**。现在统一输出结构化错误信封 + 非 0 退出码，
+  stdout 不再被 HELP 污染。
+- **成功信封没有机器可读的成功标识**（`bin/bdp.js` / `lib/console.js`）：失败信封有 `errorCode`，
+  成功侧什么都没有。现在操作信封顶层带 `ok`（`true`/`false`，只追加不改既有字段）。
+- **`bdp transfer` 不返回转存后的网盘路径**（`lib/share-transfer.js`）：`destination` 是字面量
+  `"engine-workdir"`，成功行里的文件名被正则捕获后丢弃 —— Agent 无从拼出 `bdp get` 的参数。
+  现在返回 `savedName`/`savedNames`/`savedPath`/`savedPaths`/`workdir`（既有字段保留兼容）。
+- **转存失败时引擎 errno 被丢弃**（`lib/share-transfer.js`）：`31066`/`31045` 等已登记错误码
+  永远不可达。现在失败分支也跑一次 `detectEngineError`，errno 能到 Agent 手里。
+- **分享链接参数白名单过严**（`lib/share-transfer.js`）：真实分享 URL 常带 `&fromDevice=1` 等无害参数，
+  现在只拒绝**表示子目录/文件选择**的参数。
+- **`parseTable` 按表头显示偏移切数据行**（`lib/table.js`）：tablewriter 的表头是**居中**的、
+  数据按类型对齐，两者列偏移本就不一致 —— `offline list` 的 taskId 与 `share list` 的提取码
+  **整列错位**（taskId 6822928128 被读成 22928128）。改成列语义 + 动态规划对齐。
+- **`recycle restore` 把部分失败报成全成功**（`lib/pcs-extra.js`）：引擎只还原 1/2 项时输出含
+  「以下的 fs_id 还原成功」，却打印「已还原 2 项」并退出 0。现在按引擎实际条数判定，
+  失败项单列，**退出码非 0**。
+- **`recycle list` 把引擎报错吞成「回收站为空」**（`lib/pcs-extra.js`）：鉴权错误也返回
+  `{"items":[],"count":0}` —— Agent 会得出「回收站是空的」这个**确定性错误结论**。
+  现在引擎报错必须抛错并带 errno。
+- **`mv`/`rename` 对路径含关键词的成功操作误报失败**（`lib/pcs-extra.js`）：用否定关键词判失败，
+  而引擎成功输出会回显路径 —— `/music/不存在的回忆.mp3` 改名成功后被判失败。
+  现在按引擎的结构化成功/失败前缀判定。
+- **`gdownload --filename NAME` 坏了、`--force` 被拒**（`bin/bdp.js`）：`--filename` 没在解析器里登记，
+  取值被当成**第二个 fs_id** 推给 API；`--force` 不在选项白名单。现在两项都正确。
+- **MCP `bdp_search` 的正则字符类是 `¶` 而不是 `$`**（`lib/mcp.js`）：U+00B6 长得像 `$` 但完全不是一回事，
+  锚定模式搜不到结果。现在 CLI 与 MCP **共用同一份**实现（新增 `lib/search-pattern.js`）。
+
+### 📖 错误码表
+
+- **离线下载任务状态码 0–7 不在表内**（`lib/error-codes.js`）：`bdp error 3` 只能回 UNKNOWN。
+  现在补齐 8 条任务状态（`OFFLINE_STATUS_*`），与 errno **分成两个命名空间**
+  （errno 优先；撞号的状态另有 `offline-N` 别名，保证 8 条全部可达）。
+- **31045 的语义与处置写反**（`lib/error-codes.js`）：`bdp search` 返回 31045 时被解释成
+  「离线下载失败」，`action` 又把 `bdp get` 说成「上传」方向。现在描述覆盖两种场景，
+  处置指向 `bdp put`。
+- **「当前 13 条」实为 14 条**（`lib/error-codes.js`）：条数改为**动态计算**，不再写死。
+
+### 🧪 测试
+
+- 新增 `test/audit-batch1-main.test.js`（30 条）：A1-A3 / B4-B6 / B8 / B9 / C1-C5 / C9 / D1-D4 / E1-E2
+  的回归测试（库层用假引擎 + 假 http，CLI 层用 preload 夹具；全程不登录、不碰真实网盘）。
+- 新增 `test/audit-batch1-a.test.js`（28 条）：B1/B2/B7/B3/C6/C7/C8 的回归测试。
+- 新增 `test/audit-batch1-c.test.js`（13 条）：C10 / D4 / D3 的回归测试。
+- 新增 `test/fixtures/fake-bdp-preload.js` 与 `test/fixtures/fake-group-preload.js`：
+  CLI 级测试用的假引擎 / 假群聊模块夹具。
+- 扩展 `test/config.test.js`（profile 语义）、`test/fixes.test.js`（掩码口径）、
+  `test/cli-flag-guards.test.js`（`--profile` 只接受已存在的 profile）、`test/audit-v192.test.js`。
+- 测试总数 568 → **642**。
+- `baiduwangpan-skill.zip` 已重建（44,611 字节 / 8 个文件；SKILL.md 与 commands.md 同步更新）。
+
+---
 ## 未发布 — 2026-12-01
 
 > 主题：**安全加固（P0/P1/P2 一轮）** —— 下载产物完整性、路径穿越、MCP HTTP 鉴权面、

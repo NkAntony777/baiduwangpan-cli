@@ -170,6 +170,7 @@ bdp gdownload 539478953581833690 954615608563687 -o ./downloads
 |:-----|:-----|
 | **统一响应信封** | 所有 `--json` 输出追加 `meta`（`command`/`version`/`profile`/`elapsedMs`），**只追加不改既有字段**；`--no-meta` 可关闭。返回**裸数组**的历史接口（`groups`/`gshares`/`--legacy-json`/`share cancel`）不加 |
 | **结构化错误码** | 错误码表抽到 `lib/error-codes.js`，CLI `bdp error --json` 与 MCP `bdp_error` 返回**同一份结构**；每条错误带 `severity`（`retryable`/`fatal`/`user-error`/`unknown`）与 `action`（建议的下一步） |
+| **信封带成功标识** | `--json` 的**操作信封**顶层带 `ok`（成功 `true` / 失败 `false`），不必再靠「顶层字段名各不相同」猜成败；`bdp error` 是查表命令、返回的就是错误码描述本身，不带 `ok` |
 | **结论与内部细节分层** | 每条错误码拆成 `description`（结论）与 `internalDetail`（实测记录/实现坑）。**默认只下发结论**；CLI `--verbose` / MCP `{"verbose":true}` 才给内部细节 |
 | **提示注入防线** | 所有返回值都清洗控制字符与 Unicode 格式字符，正文类字段包上 `<untrusted_file>…</untrusted_file>` 边界标记；错误消息同样净化并中和伪标记 |
 | **凭证默认脱敏** | `bdp config` / `bdp config --json` 默认对 BDUSS/STOKEN 脱敏（`"redacted": true`），仅 `--show-secrets` 才输出原值 |
@@ -278,7 +279,7 @@ bdp error --list [--json]       列出全部已知错误码
 
 ### 通用选项
 
-> 当前共 **41** 条 CLI 命令、**23** 个 MCP 工具、**14** 个内置错误码。
+> 当前共 **41** 条 CLI 命令、**23** 个 MCP 工具、**22** 个内置错误码（14 条 errno + 8 条离线下载任务状态）。
 
 ### 个人版共享文件夹（右键“共享”）
 
@@ -389,11 +390,17 @@ bdp get /文档/大文件.zip --json          # JSON 元信息: {path, localPath
 多个百度账号切换，认证字段按 profile 隔离（pcsPath/ua 等配置保持全局）：
 
 ```
-bdp --profile svip login --bduss X --stoken Y   # 登录到 svip profile
+bdp --profile svip login --bduss X --stoken Y   # 登录到 svip profile（**建号 + 登录**，同时同步引擎）
 bdp profile list                                 # 列出所有 profile
-bdp --profile svip quota                         # 用 svip 账号执行命令
+bdp --profile svip quota                         # 用 svip 账号执行命令（profile 必须**已存在**）
 bdp login --profile 备份 ...                     # --profile 也可放命令后
 bdp profile unset                                # 切回全局账号
+
+> **profile 语义**：`--profile <名>` 只接受**已存在**的 profile —— 名字拼错会直接报错
+> （不再静默新建并激活一个空 profile，那样所有命令其实还在用全局账号）。
+> 要新建账号用 `bdp --profile <名> login --bduss … --stoken …`。
+> 每个 profile 还有**独立的引擎配置目录**（`<配置目录>/engine/<profile>`），
+> 引擎账号随 profile 隔离 —— 写操作不会再打到别的账号上。
 ```
 
 - 存储在 `~/.bdp/config.json` 的 `profiles` + `activeProfile` 字段；无 profile 时行为与旧版完全一致
@@ -666,13 +673,20 @@ BDP_PCS_SHA256_BAIDUPCS_GO_V4_0_2_WINDOWS_X64_ZIP=<64位hex> npm install   # 平
   执行的那几百毫秒内，同机其他用户仍可能从进程列表读到 Cookie。
   缓解：① 只在 `bdp login` 这一条命令里发生，登录成功后引擎自己持久化；
   ② 超时压到 30s 且登录成功即退出；③ 日常所有网络请求走上面的 stdin 通道。
+  > **手动登录同样会同步引擎**（`bdp login --bduss … --stoken …` 也会调引擎 `login`）——
+  > 否则手动登录后所有引擎类命令（ls/search/get/put/mv/rm…）都会因「引擎未登录」而失败。
+  > 因此上面的残余风险**同样适用于手动登录**：凭证会短暂出现在引擎子进程的 argv 里。
 
 ### 4) 文件权限
 
 `~/.bdp/config.json`、令牌文件、`--json-file` 产物、群会话缓存都按 0600 写。
 **Windows 上 `mode: 0o600` 不收紧 ACL**（只影响只读位），所以写入后额外调
 `icacls <file> /inheritance:r /grant:r <user>:F` 断开继承、只保留当前用户。
-若收紧失败，`bdp` 会在 stderr 给出告警。
+若收紧失败，`bdp` 会在 stderr 给出告警（**不再静默吞掉**）。
+
+配置文件是「写临时文件 → rename」的原子写，**rename 不会带 ACL** —— 所以收紧动作
+发生在**临时文件**上（rename 后 ACL 一并带过去），并且每次写入后都会按文件身份
+（inode + mtime + size）重新核对：**同进程里第二次写配置也不会退回继承态**。
 
 ## 🤝 致谢
 

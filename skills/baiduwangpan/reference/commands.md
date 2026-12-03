@@ -229,6 +229,16 @@ v1.9.0 起，每条命令的 `--json` 输出都会**追加**一个 `meta` 字段
 | `profile` | **实际使用**的账号 profile（配置里的 `activeProfile`；无则 `null`） |
 | `elapsedMs` | 本次调用耗时（毫秒） |
 
+信封**顶层**还有一个 `ok` 字段（只追加，不改任何既有字段）：
+
+- `ok: true` —— 这次操作成功；
+- `ok: false` —— 这次操作失败（此时同时有 `error` / `errno` / `errorCode`）。
+
+> Agent 不必再靠「顶层字段名各不相同」去猜成败，直接读 `ok` 即可。
+> **例外**：`bdp error` 是**查表**命令，返回的就是「错误码的描述」本身（不是一次操作的
+> 信封），因此不带 `ok`；`groups`/`gshares`/`--legacy-json`/`share cancel` 返回**裸数组**，
+> 同样没有 `ok` 与 `meta`。
+
 需要极简输出时加 `--no-meta` 关掉。
 > 注：以下返回**裸数组**的历史接口不加 meta（加了就破坏既有消费方）：
 > `bdp groups` / `bdp gshares` / `bdp gls --legacy-json` / `bdp gsearch --legacy-json` / `bdp share cancel`。
@@ -249,6 +259,11 @@ bdp ls --json --profile x            # 也可以都在命令后
 > 带值选项的取值**不能以 `-` 开头**（`-x` 和 `--json` 都不行）—— `bdp error -3 --profile --json` 会**报错退出 1**
 > （此前会把 "--json" 建成一个垃圾 profile 并激活它）；
 > `bdp --json-file --json error -3` 同理不会建出名为 `--json` 的文件。
+
+**`--json-file <path>` 现在对所有命令都真的写文件**（此前 17 条命令**静默失效**：
+成功路径不写文件、退出码仍是 0，而失败路径反而会写文件 —— 语义完全反了）。
+若该命令**没有 JSON 输出**，会明确报错并**退出码非 0**（错误信封同样写进文件），
+Agent 侧可以「文件存在且非空 + 退出码为 0」双重校验。
 
 **只给开关不给命令 → 退出码 1**：
 
@@ -718,7 +733,14 @@ bdp transfer https://pan.baidu.com/s/1Example --pwd abcd --yes --json
 - 提取码必须是四位字母数字（本 CLI 的安全限制；引擎 v4.0.2 只校验长度是否为 4），无提取码分享暂不支持。
 - 将整个分享保存到引擎当前网盘工作目录；不改变工作目录设置，不提供覆盖开关，不下载到本地。同名冲突遵循引擎行为；不支持文件/子目录选择参数。
 - `--dry-run` 不调用引擎，只展示计划，不验证远端链接、提取码或登录态。实际写入需要 `--yes`（交互终端可确认）。
-- JSON 成功返回 `success/url/destination/requiresLogin/raw`；`destination` 固定为 `engine-workdir`，不是推测的保存路径。dry-run 返回 `dryRun/requiresConfirmation`，不包含提取码。
+- JSON 成功返回 `success/url/destination/requiresLogin/raw`（**保留兼容**，不改既有字段）
+  **外加**落盘信息：`savedName`（转存落地的文件名）/ `savedNames`（数组）/
+  `savedPath`（**网盘绝对路径**，可直接交给 `bdp get`）/ `savedPaths`（数组）/
+  `workdir`（引擎的网盘工作目录）/ `engine`（引擎同步结果 `{ok, reason?}`）。
+  `destination` 仍固定为字面量 `engine-workdir`（历史兼容），**真实路径看 `savedPath`**。
+  dry-run 返回 `dryRun/requiresConfirmation`，不包含提取码。
+- 分享链接的查询参数：只拒绝**表示子目录/文件选择**的参数（`path`/`dir`/`fid`/`uk` 等），
+  真实分享 URL 常带的 `fromDevice`/`caninum`/`isappinstalled` 等无害参数**照常放行**。
 - 首版仅提供 CLI，不包含 MCP 工具、企业版分享或匿名下载。
 
 ### share — 分享管理
