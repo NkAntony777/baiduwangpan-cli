@@ -225,6 +225,13 @@ const SYNC_CP_ALLOW = new Map([
       why: "command -v 环境探测 + taskkill 进程清理：一次性，非引擎、非网络",
     },
   ],
+  [
+    "lib/file-perm.js",
+    {
+      re: /\bspawnSync\(/g,
+      why: "Windows 下用 icacls 收紧 ACL：单次、非引擎、非网络；必须同步跑到完成，否则进程可能在 icacls 生效前退出",
+    },
+  ],
 ]);
 
 /**

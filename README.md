@@ -84,13 +84,28 @@
 npm install -g baiduwangpan-cli
 ```
 
-安装时会**自动下载** BaiduPCS-Go 引擎（镜像优先加速，国内也能装；全部下载源失败时打印手动下载地址，不阻断安装）。
+安装时会尝试**自动下载** BaiduPCS-Go 引擎（镜像优先加速，国内也能装）。
+
+> **完整性闸门（安全默认）**：下载的引擎会被当作可执行文件运行、并携带你的登录态，
+> 所以 postinstall **必须**先拿到官方 release 的 sha256 才会下载；拿不到就**拒绝自动安装**
+> 并打印补值指引（不阻断 `npm install`，包本身仍可用，只是没有引擎）。
+>
+> ```bash
+> # 下载官方 zip 后算一次，填进 scripts/postinstall.js 的 EXPECTED_SHA256，
+> # 或安装时用环境变量注入（hex 为 64 位小写）：
+> BDP_PCS_SHA256=<hex> npm install -g baiduwangpan-cli
+> # 也可按平台精确注入：BDP_PCS_SHA256_BAIDUPCS_GO_V4_0_2_WINDOWS_X64_ZIP=<hex>
+> ```
+>
+> 注意**不要**填镜像站算出来的值——那样等于把信任根交给镜像；必须是官方 release 原始产物的 sha256。
+> 引擎也可手动放置（见下），CLI 会自动发现。
+
 CLI 会自动发现引擎（包根固定路径或 `BaiduPCS-Go-v4.0.2-windows-x64/` 版本子目录），升级不会丢 `pcsPath` 配置。也支持手动克隆：
 
 ```bash
 git clone https://github.com/NkAntony777/baiduwangpan-cli.git
 cd baiduwangpan-cli
-npm install        # postinstall 自动下载引擎
+npm install        # postinstall 在拿到 sha256 时自动下载引擎，否则打印补值指引
 npm link           # 全局注册 bdp 命令
 ```
 
@@ -342,7 +357,10 @@ bdp shared get '/<share>123-456/note.txt' -o ./downloads
 
 > **MCP 并发闸门**：stdio 与 HTTP 的并发工具调用默认上限 **4**（`BDP_MCP_MAX_CONCURRENCY`）。
 > 没设置或不是数字 → 4；设成 0 或负数 → 1。
-> 口径是**工具调用总数**，不是引擎进程数：dedup / organize / ask 不调引擎，quota 走 BaiduPCS-Go，四者都各占一个槽位。
+> 计费口径是**槽位数**：普通工具占 1 个槽；`bdp_dedup` / `bdp_organize` 会按内部 worker
+> 并发数计费（默认 4、上限 16，可用参数 `concurrency` 显式指定）——因为它们各自会扇出
+> 多个 `BaiduPCS-Go` 进程，只按"一次调用 = 一个槽"算会让实际并发远超闸门设定，
+> 从而触发百度 API 风控（errno=-3）。`ask` / `quota` 不扇出，各占 1 个槽。
 
 ### get 下载可靠性（v1.2.0）
 
@@ -603,6 +621,58 @@ skills/baiduwangpan/
 - **du 的 size 可能偏小**：百度没有服务端目录大小接口，`du` 靠递归求和，默认只扫 3 层；JSON 里 `partial: true` 表示因深度封顶而不完整，**实际占用以 `bdp quota` 为准**
 - **PowerShell 中文乱码**：CLI 启动时自动 `chcp 65001`（仅 TTY 且非 UTF-8 代码页时），中文正常显示；管道/重定向场景无副作用
 - **1.1.0 升级**：若引擎丢失（postinstall 网络失败），CLI 会自动发现 `BaiduPCS-Go-v*` 版本子目录中的二进制；config 里失效的绝对 `pcsPath` 也会自动回退到自动发现，无需手改配置
+
+## 🔒 安全模型
+
+### 1) 引擎二进制必须过 sha256
+
+`postinstall` 会从 4 个公开镜像 + GitHub 下载 `BaiduPCS-Go` 的 release zip。这些镜像
+**是无认证的公开 CORS 代理**，任何人都能让它返回任意内容 —— 而下载到的二进制会被
+spawn 并携带你的 BDUSS/STOKEN。所以：
+
+- 期望 sha256 写死在 `scripts/postinstall.js` 的 `EXPECTED_SHA256`（信任根）；
+- **镜像只是加速渠道**，它的产物同样要过同一个校验；
+- **期望值缺失 = 拒绝安装**（安全默认），校验不通过立即删除文件并中止，绝不复制到包根。
+
+补值 / 临时注入：
+
+```bash
+# 官方 release 下载后算 sha256（Windows 用 certutil -hashfile <zip> SHA256）
+sha256sum BaiduPCS-Go-v4.0.2-windows-x64.zip
+
+# 临时注入（本次安装生效，不改代码）
+BDP_PCS_SHA256=<64位hex> npm install
+BDP_PCS_SHA256_BAIDUPCS_GO_V4_0_2_WINDOWS_X64_ZIP=<64位hex> npm install   # 平台精确
+```
+
+### 2) MCP HTTP 端点的鉴权面
+
+| 项 | 口径 |
+|:--|:--|
+| 令牌传递 | **只认** `Authorization: Bearer <token>`；`?token=` 已移除（URL 会进 access log / 浏览器历史 / Referer / 终端 history） |
+| Bearer scheme | 大小写不敏感（RFC 7235） |
+| 跨源 | Origin 白名单 `BDP_MCP_ALLOWED_ORIGINS`（逗号分隔）；**默认空 = 拒绝一切带 Origin 的请求**；curl/SDK 不带 Origin 不受影响 |
+| Content-Type | 强制 `application/json`（挡掉不触发 CORS 预检的 text/plain 简单请求） |
+| 路由 | **精确** `POST /mcp`（`/mcpANYTHING` 不再放行） |
+| 请求体 | 上限 8MB（按字节），读之前先占并发槽位（占不到直接 503）；`requestTimeout` / `headersTimeout` 已设置 |
+| 令牌落盘 | `--token-file` 单独 0600 文件；`--json-file` 场景令牌**不进 JSON**（自动写 `<jsonFile>.token`） |
+
+### 3) 凭据不会进子进程命令行
+
+- **curl 侧**：所有 header（含 `Cookie: BDUSS=…; STOKEN=…`）经 `curl --config -`
+  从 **stdin** 传入，argv 里只剩 `--config -`。
+- **引擎侧（已知残余风险）**：`BaiduPCS-Go login` 只接受 `-bduss=/-stoken=` 命令行参数
+  （已核对 `login --help`：没有 stdin / 环境变量 / config 路径入口）。因此在 `bdp login`
+  执行的那几百毫秒内，同机其他用户仍可能从进程列表读到 Cookie。
+  缓解：① 只在 `bdp login` 这一条命令里发生，登录成功后引擎自己持久化；
+  ② 超时压到 30s 且登录成功即退出；③ 日常所有网络请求走上面的 stdin 通道。
+
+### 4) 文件权限
+
+`~/.bdp/config.json`、令牌文件、`--json-file` 产物、群会话缓存都按 0600 写。
+**Windows 上 `mode: 0o600` 不收紧 ACL**（只影响只读位），所以写入后额外调
+`icacls <file> /inheritance:r /grant:r <user>:F` 断开继承、只保留当前用户。
+若收紧失败，`bdp` 会在 stderr 给出告警。
 
 ## 🤝 致谢
 

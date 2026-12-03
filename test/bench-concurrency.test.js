@@ -37,11 +37,17 @@ test("并发 spawn 的 4 路墙钟明显小于 4 倍单路（库式入口）", a
 test("bench:concurrency 能跑通，曲线真的下降（CLI 入口）", () => {
   // 延时取 60ms 而不是 20/30ms：单路基数（8×60=480ms）必须远大于机器噪声，
   // 否则并发跑测试文件时的调度抖动会让「加速比」偶发翻转（实测过 delay=20 会 flaky）。
-  const r = runBench(["--calls", "8", "--delay", "60", "--rounds", "1", "--levels", "1,4"]);
+  //
+  // rounds=3 + levels 1,8（而不是 rounds=1 + levels 1,4）：
+  // `node --test` 会**并发跑几十个测试文件**，机器被占满时两档都会被拉长
+  // （实测同一份代码：单跑 3.7~4.0×，全量并发跑 1.9×，刚好压线 FAIL）。
+  // 脚本本来就提供 `--rounds`（多轮取最小值）来排除调度抖动，这里按它的设计用 3 轮；
+  // 8 路让信号（理论 8×）远大于噪声，判定条件（≥2×）不再靠运气。
+  const r = runBench(["--calls", "8", "--delay", "60", "--rounds", "3", "--levels", "1,8"]);
   assert.equal(r.status, 0, "基准脚本应以 0 退出，实际 " + r.status + "\n" + r.out.slice(0, 500));
   assert.match(r.out, /OK: 并发生效/, "应输出「OK: 并发生效」");
   assert.match(r.out, /\|\s*1\s*\|\s*\d+ms\s*\|/, "应输出 1 档的耗时");
-  assert.match(r.out, /\|\s*4\s*\|\s*\d+ms\s*\|/, "应输出 4 档的耗时");
+  assert.match(r.out, /\|\s*8\s*\|\s*\d+ms\s*\|/, "应输出 8 档的耗时");
 });
 
 test("bench:concurrency 覆盖外部闸门上限（不受 BDP_MCP_MAX_CONCURRENCY 影响）", () => {

@@ -51,6 +51,48 @@ function unregisteredLeftovers() {
 }
 
 /**
+ * 递归列目录（深度上限 2）→ 排序后的相对路径列表。
+ * 只读、幂等；目录不存在时返回空数组。
+ */
+function listTree(root, depth = 2) {
+  if (!root || !fs.existsSync(root)) return [];
+  const out = [];
+  const walk = (dir, rel, d) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const r = rel ? rel + "/" + e.name : e.name;
+      out.push(r + (e.isDirectory() ? "/" : ""));
+      if (e.isDirectory() && d < depth) walk(path.join(dir, e.name), r, d + 1);
+    }
+  };
+  walk(root, "", 1);
+  return out.sort();
+}
+
+/**
+ * `~/.bdp/` 的当前内容（配置 / 浏览器 profile / 群会话缓存）。
+ *
+ * 为什么必须覆盖它：临时目录纪律只盯着系统 TEMP 与仓内 .tmp/，
+ * 但**产品自己**还会写 ~/.bdp/ —— 那里一旦被测试污染（或缓存无限增长），
+ * 既不在 TEMP 计数里，也不在 .tmp/ 残留里，两道闸门都看不见。
+ */
+function homeBdpState(options = {}) {
+  const home = options.home || process.env.BDP_CONFIG_DIR || path.join(os.homedir(), ".bdp");
+  return listTree(home);
+}
+
+/** 工作目录下的 Downloads/（postinstall 与下载测试的落点）。 */
+function downloadsState(options = {}) {
+  const dir = options.downloadsDir || path.join(ROOT, "Downloads");
+  return listTree(dir);
+}
+
+/**
  * 跑一次端到端检查。
  * @param {{quiet?:boolean}} options
  * @returns {{ok:boolean, before:number, after:number, delta:number, added:string[], removed:string[], leftovers:string[], status:number|null}}
@@ -66,7 +108,10 @@ function runLeakCheck(options) {
 
   // ② 跑前基线
   const before = systemTempBdpDirs();
-  log("[2/5] 跑前：系统 TEMP 的 bdp-* 目录 " + before.length + " 个");
+  const homeBefore = homeBdpState();
+  const dlBefore = downloadsState();
+  log("[2/5] 跑前：系统 TEMP 的 bdp-* 目录 " + before.length + " 个；~/.bdp 条目 " +
+      homeBefore.length + " 个；Downloads 条目 " + dlBefore.length + " 个");
 
   // ③ 全量测试
   const testDir = path.join(ROOT, "test");
@@ -89,14 +134,26 @@ function runLeakCheck(options) {
   const after = systemTempBdpDirs();
   const added = after.filter((n) => !before.includes(n));
   const removed = before.filter((n) => !after.includes(n));
-  log("[4/5] 跑后：系统 TEMP 的 bdp-* 目录 " + after.length + " 个");
+  const homeAfter = homeBdpState();
+  const homeAdded = homeAfter.filter((n) => !homeBefore.includes(n));
+  const dlAfter = downloadsState();
+  const dlAdded = dlAfter.filter((n) => !dlBefore.includes(n));
+  log("[4/5] 跑后：系统 TEMP 的 bdp-* 目录 " + after.length + " 个；~/.bdp 条目 " +
+      homeAfter.length + " 个（新增 " + homeAdded.length + "）；Downloads 条目 " +
+      dlAfter.length + " 个（新增 " + dlAdded.length + "）");
 
   // ⑤ 仓内残留
   const leftovers = unregisteredLeftovers();
   const delta = after.length - before.length;
   log("[5/5] 仓内 .tmp/ 未登记残留：" + leftovers.length + " 个");
 
-  const ok = r.status === 0 && added.length === 0 && delta === 0 && leftovers.length === 0;
+  const ok =
+    r.status === 0 &&
+    added.length === 0 &&
+    delta === 0 &&
+    leftovers.length === 0 &&
+    homeAdded.length === 0 &&
+    dlAdded.length === 0;
   if (!ok && !opts.quiet) {
     console.log("");
     console.log("❌ 未通过：");
@@ -104,12 +161,26 @@ function runLeakCheck(options) {
     if (added.length) console.log("  · 系统 TEMP 新增 " + added.length + " 个目录：" + added.join(", "));
     if (delta !== 0) console.log("  · 计数增量 " + delta + "（期望 0）");
     if (leftovers.length) console.log("  · .tmp/ 未登记残留：" + leftovers.join(", "));
+    if (homeAdded.length) console.log("  · ~/.bdp 新增条目：" + homeAdded.join(", "));
+    if (dlAdded.length) console.log("  · Downloads 新增条目：" + dlAdded.join(", "));
     console.log(out.split("\n").slice(-40).join("\n"));
   }
-  return { ok: ok, before: before.length, after: after.length, delta: delta, added: added, removed: removed, leftovers: leftovers, status: r.status, summary: summary, seconds: Number(secs) };
+  return {
+    ok,
+    before: before.length, after: after.length, delta, added, removed,
+    homeAdded, downloadsAdded: dlAdded,
+    leftovers, status: r.status, summary, seconds: Number(secs),
+  };
 }
 
-module.exports = { runLeakCheck: runLeakCheck, systemTempBdpDirs: systemTempBdpDirs, unregisteredLeftovers: unregisteredLeftovers };
+module.exports = {
+  runLeakCheck: runLeakCheck,
+  systemTempBdpDirs: systemTempBdpDirs,
+  unregisteredLeftovers: unregisteredLeftovers,
+  homeBdpState: homeBdpState,
+  downloadsState: downloadsState,
+  listTree: listTree,
+};
 
 if (require.main === module) {
   const result = runLeakCheck({});

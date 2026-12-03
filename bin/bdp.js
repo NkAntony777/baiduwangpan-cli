@@ -118,19 +118,65 @@ function formatSpeed(bps) {
 // 当前命令的执行上下文（统一响应信封用）。在 main() 里按实际命令设置。
 let jsonCtx = { command: null, profile: null, startedAt: Date.now(), noMeta: false };
 
+// 信封里「确实是本机绝对路径」的字段名白名单。
+// 只脱敏这些键 —— `path` 在 pan/group 的返回里是**网盘路径**，脱敏它就等于毁数据。
+const ENVELOPE_LOCAL_PATH_KEYS = new Set([
+  "localPath", "configFile", "pcsPath", "cacheDir", "browserProfile",
+]);
+
+/**
+ * 把信封里的本地绝对路径统一脱敏。
+ *
+ * 为什么要有这道统一出口：同一条命令的 JSON 分支此前调 `redactLocalPaths`，
+ * 文本分支却直接打印 `info.path` / `dir` —— 同一份数据两个口径，
+ * 于是「--json 里看不到用户名，屏幕上却看得到」（lib/sanitize.js 明确把
+ * 「Windows 路径带用户名」列为脱敏动机）。
+ *
+ * 无变化时**原样返回同一个对象**（不复制），避免给大结果集平添一遍深拷贝。
+ */
+function redactEnvelopePaths(value, depth = 0) {
+  if (depth > 8 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    let changed = false;
+    const arr = value.map((v) => {
+      const nv = redactEnvelopePaths(v, depth + 1);
+      if (nv !== v) changed = true;
+      return nv;
+    });
+    return changed ? arr : value;
+  }
+  let changed = false;
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    let nv = v;
+    if (ENVELOPE_LOCAL_PATH_KEYS.has(k) && typeof v === "string") {
+      const r = redactLocalPaths(v);
+      if (r !== v) { nv = r; changed = true; }
+    } else {
+      nv = redactEnvelopePaths(v, depth + 1);
+      if (nv !== v) changed = true;
+    }
+    out[k] = nv;
+  }
+  return changed ? out : value;
+}
+
 function output(data, jsonFlag, formatter) {
+  const safe = redactEnvelopePaths(data);
   if (jsonFlag) {
-    console.log(JSON.stringify(withMeta(markUntrustedRawFields(data), jsonCtx), null, 2));
+    console.log(JSON.stringify(withMeta(markUntrustedRawFields(safe), jsonCtx), null, 2));
   } else if (formatter) {
-    formatter(data);
+    formatter(safe);
   }
 }
 
 function emitJson(data, args) {
-  const json = JSON.stringify(withMeta(markUntrustedRawFields(data), jsonCtx), null, 2);
+  const json = JSON.stringify(withMeta(markUntrustedRawFields(redactEnvelopePaths(data)), jsonCtx), null, 2);
   if (args.flags.jsonFile) {
-    // 0600：JSON 里可能带 MCP 令牌，别让同机其他用户读到（POSIX 生效；Windows 需自行收紧 ACL）
+    // 0600：JSON 里可能带 MCP 令牌，别让同机其他用户读到。
+    // Windows 上 mode 只影响只读位、**不收紧 ACL** → 再补一次 icacls（见 lib/file-perm.js）。
     require("fs").writeFileSync(args.flags.jsonFile, json, { encoding: "utf-8", mode: 0o600 });
+    try { require("../lib/file-perm").hardenFileMode(args.flags.jsonFile); } catch {}
     console.log(args.flags.jsonFile);
   } else {
     console.log(json);
@@ -425,6 +471,15 @@ cmds.login = async (args, json) => {
 
     // 登录 BaiduPCS-Go 引擎（全盘操作依赖）—— **异步**调用
     // 此前是 spawnSync：一次调用把整个 Node 进程冻住最长 30s（登录期间 CLI 完全无响应）。
+    //
+    // ⚠️ 残余风险（已评估，无解）：引擎 v4.0.2 的 `login` 只接受 `-bduss=/-stoken=`
+    //    命令行参数（已核对 `BaiduPCS-Go login --help`：仅 --username/--password/
+    //    --bduss/--ptoken/--stoken/--cookies 六种入参，没有 stdin/环境变量/config 路径），
+    //    因此在**这几百毫秒**内，同机其他用户仍可从进程列表读到 Cookie。
+    //    缓解措施：① 只在 `bdp login` 这一条命令里发生，日常操作不再带凭证
+    //    （登录成功后引擎自己持久化到 pcs_config.json）；② 超时压到 30s 且进程
+    //    登录成功即退出；③ curl 侧（本 CLI 自己的请求）已全部改为 stdin 传 header。
+    //    详见 README「安全模型 → 已知残余风险」。
     try {
       const panLib = require("../lib/pan");
       const loginResult = await panLib.runPCSResultAsync(
@@ -954,6 +1009,7 @@ cmds.get = async (args, json) => {
     if (args.flags.fromUk) opts.fromUk = args.flags.fromUk;
     if (args.flags.msgId) opts.msgId = args.flags.msgId;
     if (args.flags.filename) opts.filename = args.flags.filename;
+    if (args.flags.force === true) opts.force = true;
     if (args.flags.dryRun) {
       const info = { path: filePath, groupDownload: true, dryRun: true, note: "群文件下载（免转存，无 size 校验/断点续传）" };
       emitJson(info, args);
@@ -961,7 +1017,7 @@ cmds.get = async (args, json) => {
     }
     const info = await group.downloadFile(gmatch[1], gmatch[2], opts);
     if (json || args.flags.jsonFile) emitJson({ path: filePath, groupDownload: true, name: info.name, size: info.size, localPath: redactLocalPaths(info.path), fromUk: info.fromUk, msgId: info.msgId }, args);
-    else console.log(`✅ 群文件已下载 ${info.size} 字节 → ${info.path}`);
+    else console.log(`✅ 群文件已下载 ${info.size} 字节 → ${redactLocalPaths(info.path)}`);
     return;
   }
 
@@ -981,7 +1037,8 @@ cmds.get = async (args, json) => {
 
   if (info.dryRun) {
     const verb = info.action === "skip" ? "跳过（已存在且大小一致）" : info.action === "resume" ? "续传" : "下载";
-    console.log(`[dry-run] ${verb}: ${info.path} (${info.size != null ? formatSize(info.size) : "大小未知"}) → ${info.localPath}`);
+    // 与 JSON 分支同口径（信封统一脱敏）：文本分支不得打印未脱敏的本机路径
+    console.log(`[dry-run] ${verb}: ${info.path} (${info.size != null ? formatSize(info.size) : "大小未知"}) → ${redactLocalPaths(info.localPath)}`);
     return;
   }
 
@@ -998,7 +1055,7 @@ cmds.get = async (args, json) => {
     : info.md5Match === false ? "，md5 与远端不一致!"
     : info.md5 ? `，md5 ${info.md5}${info.md5Obfuscated ? "（远端 md5 为百度混淆值，未比对）" : ""}`
     : "";
-  console.log(`${head} ${info.size} 字节 → ${info.localPath}${md5Part}  ${formatSpeed(info.avgSpeedBps)}`);
+  console.log(`${head} ${info.size} 字节 → ${redactLocalPaths(info.localPath)}${md5Part}  ${formatSpeed(info.avgSpeedBps)}`);
 };
 
 cmds.put = async (args, json) => {
@@ -1455,6 +1512,12 @@ cmds.gsearch = async (args, json) => {
   const gid = args._[0];
   const keyword = args._[1];
   if (!gid || !keyword) { console.error("Usage: bdp gsearch <gid> <keyword> [--page N] [--limit N]"); process.exit(1); }
+  // gid 必须是纯数字：它既进 URL 查询串，也会进 --save-partial 的落盘文件名。
+  // 历史上 gid 未做格式校验，"x/../../evil" 能让落盘路径逃出 cwd（路径穿越 → 任意文件写）。
+  if (!/^\d+$/.test(String(gid))) {
+    console.error("[ERROR] gid 必须是纯数字（百度群组 gid，如 539478953581833690）");
+    process.exit(1);
+  }
 
   const opts = {
     page: args.flags.page || 1,
@@ -1480,9 +1543,14 @@ cmds.gsearch = async (args, json) => {
 
   // 扫描过程中持续写部分结果（--json-file 或 --save-partial 自动文件），
   // 即使被外部超时/杀掉，已搜到的结果也已落盘
+  // 权限 0600：部分结果含群文件名/路径，POSIX 上只给本人读写
   let lastProgressWrite = 0;
   if (partialFile) {
-    fsMod.writeFileSync(partialFile, JSON.stringify({ running: true, results: [], complete: false, partial: true }, null, 2), "utf-8");
+    fsMod.writeFileSync(
+      partialFile,
+      JSON.stringify({ running: true, results: [], complete: false, partial: true }, null, 2),
+      { encoding: "utf-8", mode: 0o600 }
+    );
   }
   opts.onProgress = (snap) => {
     if (!partialFile) return;
@@ -1513,7 +1581,7 @@ cmds.gsearch = async (args, json) => {
         null,
         2
       ),
-      "utf-8"
+      { encoding: "utf-8", mode: 0o600 }
     );
   };
 
@@ -1555,7 +1623,7 @@ cmds.gsearch = async (args, json) => {
       fsMod.writeFileSync(
         partialFile,
         JSON.stringify(partial.buildPartialPayload(result, { gid, keyword }), null, 2),
-        "utf-8"
+        { encoding: "utf-8", mode: 0o600 }
       );
     }
     console.error(`💾 部分结果已保存: ${partialFile}`);
@@ -1577,6 +1645,8 @@ cmds.gdownload = async (args, json) => {
   if (args.flags.msgId) opts.msgId = args.flags.msgId;
   if (args.flags.o) opts.outDir = args.flags.o;
   if (args.flags.filename) opts.filename = args.flags.filename;
+  // 覆盖保护：默认不覆盖已存在的同名文件（见 group.downloadFile），--force 才允许
+  if (args.flags.force === true) opts.force = true;
 
   verboseLog(args, `gdownload gid=${gid} fsIds=[${fsIds.join(",")}] outDir=${redactLocalPaths(opts.outDir || process.cwd())} filename=${opts.filename || "auto"} fromUk=${opts.fromUk || "auto"} msgId=${opts.msgId || "auto"}`);
 
@@ -1604,8 +1674,10 @@ cmds.cache = async (args, json) => {
   const path = require("path");
   const os = require("os");
   const dir = process.env.BDP_CACHE_DIR || path.join(os.homedir(), ".bdp", "cache");
-  output({ cacheDir: redactLocalPaths(dir), ttl: { dir: "30min", shares: "5min" } }, json, () => {
-    console.log(`Cache dir:  ${dir}`);
+  // 脱敏统一在 output() 的出口做（cacheDir 在本地路径键白名单里）——
+  // 文本分支用 data.cacheDir 而不是闭包里的 dir，两侧才同口径。
+  output({ cacheDir: dir, ttl: { dir: "30min", shares: "5min" } }, json, (data) => {
+    console.log(`Cache dir:  ${data.cacheDir}`);
     console.log(`Dir TTL:    30 min (gsearch/gtree 目录列表)`);
     console.log(`Shares TTL: 5 min (gshares 分享列表)`);
     console.log(`Clear with: bdp cache clear`);
@@ -2569,10 +2641,25 @@ cmds.serve = async (args, json) => {
     }
     const srv = await startHttpServer({ port, host, token });
 
-    if (tokenFile) {
-      try { require("fs").writeFileSync(tokenFile, srv.token, { encoding: "utf-8", mode: 0o600 }); } catch {}
+    // 令牌落盘：**永远单独写一个 0600 文件**，绝不进 JSON 载荷 ——
+    // --json-file 的产物经常被复制、贴进 issue、上传到别处，令牌在里面等于长期泄漏。
+    // 未指定 --token-file 但用了 --json-file 时，自动派生 <jsonFile>.token。
+    let effectiveTokenFile = tokenFile || null;
+    if (!effectiveTokenFile && args.flags.jsonFile) {
+      effectiveTokenFile = String(args.flags.jsonFile) + ".token";
+    }
+    if (effectiveTokenFile) {
+      try {
+        require("fs").writeFileSync(effectiveTokenFile, srv.token, { encoding: "utf-8", mode: 0o600 });
+        // Windows：mode 0o600 不收紧 ACL，补 icacls
+        try { require("../lib/file-perm").hardenFileMode(effectiveTokenFile); } catch {}
+      } catch (e) {
+        console.error("[WARN] 令牌文件写入失败: " + (e && e.message ? e.message : String(e)));
+      }
     }
 
+    // 写文件的通道一律剔除明文令牌（只保留脱敏标记与令牌文件路径）
+    const tokenGoesToFile = !!args.flags.jsonFile;
     const info = {
       mode: "mcp",
       transport: "http",
@@ -2580,8 +2667,10 @@ cmds.serve = async (args, json) => {
       version: SERVER_VERSION,
       url: 'http://' + srv.host + ':' + srv.port + '/mcp',
       health: 'http://' + srv.host + ':' + srv.port + '/health',
-      token: srv.token,
-      tokenFile: tokenFile || null,
+      token: tokenGoesToFile ? null : srv.token,
+      tokenRedacted: tokenGoesToFile || undefined,
+      tokenFile: effectiveTokenFile,
+      allowedOrigins: srv.allowedOrigins || [],
       tools: require('../lib/mcp').toolDefs().length,
     };
 
@@ -2593,6 +2682,11 @@ cmds.serve = async (args, json) => {
       console.log("  健康: " + info.health);
       console.log("  令牌: " + info.token);
       console.log("  用法: curl -X POST " + info.url + " -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' -d @request.json");
+      console.log("  注意: 令牌只认 Authorization: Bearer（不再支持 ?token= —— URL 会进日志/历史）");
+      if (info.tokenFile) console.log("  令牌文件: " + info.tokenFile + "（0600）");
+      if (info.allowedOrigins && info.allowedOrigins.length) {
+        console.log("  允许的跨源: " + info.allowedOrigins.join(", "));
+      }
     }
 
     await new Promise(() => {});

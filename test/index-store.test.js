@@ -254,3 +254,29 @@ test("索引: checkSchema 判定新旧结构", () => {
   );
   assert.equal(store.checkSchema(db).ok, false);
 });
+
+// ── P2-13：LIKE 兜底必须声明 ESCAPE ────────────────────────────────────
+//
+// 回归背景：fallbackSearch 把 % 与 _ 转义成 \% / \_，但 SQL 里**没写 ESCAPE**。
+// SQLite 默认没有转义字符，反斜杠只是普通字符 —— 于是 `\%` 变成
+// 「一个字面反斜杠 + 任意串」，含 % 的查询永远查不到（静默漏结果）。
+test("索引: LIKE 兜底的 ESCAPE 生效（% 与 _ 按字面量匹配）", () => {
+  const dir = makeTempDir("bdp-idx-");
+  const h = store.openIndex(path.join(dir, "esc.db"));
+  try {
+    store.upsertFile(h, { path: "/pct.txt", name: "pct.txt", content: "折扣 100% 全额" });
+    store.upsertFile(h, { path: "/und.txt", name: "und.txt", content: "编号 100_A 备份" });
+    // 让 FTS 查询必然抛错 → 走 fallbackSearch（LIKE 兜底）
+    h.db.exec("DROP TABLE IF EXISTS fts");
+
+    const pct = store.search(h, "100%", { limit: 5 });
+    assert.equal(pct.length, 1, "含 % 的字面量查询应命中（缺 ESCAPE 时会静默返回 0 条）");
+    assert.equal(pct[0].path, "/pct.txt");
+
+    const und = store.search(h, "100_", { limit: 5 });
+    assert.equal(und.length, 1, "含 _ 的字面量查询应命中");
+    assert.equal(und[0].path, "/und.txt");
+  } finally {
+    h.close();
+  }
+});

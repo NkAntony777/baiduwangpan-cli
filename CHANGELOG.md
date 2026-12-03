@@ -4,6 +4,74 @@
 
 -----
 
+## 未发布 — 2026-12-01
+
+> 主题：**安全加固（P0/P1/P2 一轮）** —— 下载产物完整性、路径穿越、MCP HTTP 鉴权面、
+> 凭证不进程地泄漏、并发闸门按扇出计费。
+
+### 🔒 安全
+
+- **下载的引擎二进制必须过 sha256**（`scripts/postinstall.js`）：此前从 4 个无认证公开
+  CORS 代理 + GitHub 下载 zip，**零完整性校验**就解压成 `BaiduPCS-Go.exe`，随后由
+  `lib/pan.js` spawn 并携带用户 BDUSS/STOKEN。现在期望值写死在 `EXPECTED_SHA256`
+  （可用 `BDP_PCS_SHA256` / `BDP_PCS_SHA256_<ASSET>` 注入）；**缺失期望值 = 拒绝安装**；
+  校验不通过立即删除已下载文件并中止，绝不复制到包根。镜像只是加速渠道，不是信任根。
+- **`gsearch --save-partial` 的 gid 路径穿越**（`lib/partial.js` / `bin/bdp.js`）：
+  gid 未净化就拼进落盘文件名，`gid="x/../../evil"` 可逃出 cwd 写任意文件。现在 gid
+  只允许 `[0-9A-Za-z_-]`，CLI 侧再要求纯数字，部分结果文件以 0600 写入。
+- **MCP HTTP 鉴权面收口**（`lib/mcp.js`）：删除 `?token=`（URL 会进 access log / 浏览器
+  历史 / Referer / 终端 history），只认 `Authorization: Bearer`（scheme 大小写不敏感）；
+  新增 Origin 白名单（`BDP_MCP_ALLOWED_ORIGINS`，默认空 = 拒绝一切跨源）；
+  Content-Type 强制 `application/json`（挡不触发预检的简单请求）；路由改为**精确匹配**
+  `/mcp`（`/mcpANYTHING` 不再放行）；读 body 前占槽位，并设置 requestTimeout/headersTimeout。
+  `bdp serve --json-file` 不再把令牌写进 JSON，改为单独 0600 令牌文件。
+- **凭证明文不再进子进程 argv**（`lib/http.js` / `lib/preview.js` / `lib/shared-folder.js`）：
+  curl 侧 `-H "Cookie: BDUSS=…"` 改为 `curl --config -`（stdin 传 header），
+  argv 里只剩 `--config -`。引擎 `login -bduss=` 没有 stdio/环境变量入口（已核对
+  `login --help`），该残余风险在代码与 README 中明确记录。
+- **postinstall 解压不再经 shell**（`scripts/postinstall.js`）：旧实现把安装路径插进
+  `powershell -Command "Expand-Archive -Path '<路径>'"`，路径含单引号即可注入命令。
+  现在首选纯 Node 解压（复用 `lib/zip.js`，零 shell，带 zip-slip 防护），兜底也全部
+  `spawnSync` + argv 数组；`execSync` 全部移除。
+- **Windows 上 0600 不收紧 ACL**（新增 `lib/file-perm.js`）：`config.json`、令牌文件、
+  `--json-file` 产物写入后补 `icacls /inheritance:r /grant:r <user>:F`；群会话缓存补 0600。
+
+### 🔧 修复
+
+- **并发闸门按扇出系数计费**（`lib/mcp.js` / `lib/dedup.js`）：4 个并发 `bdp_dedup`
+  × 内部 8 worker = 32 个并发请求绕过闸门。现在 dedup/organize 按内部 worker 数占槽位，
+  dedup 默认并发 8 → 4，MCP 侧显式传 `concurrency`（schema 已暴露）。
+- **`DEFAULT_UA` 未定义**（`lib/http.js`）：`cfg.ua || DEFAULT_UA` 里的常量全仓没定义，
+  一旦默认值被改就抛 ReferenceError 并被包成「网络请求失败」。现已定义。
+- **`~/.bdp/cache` 无限增长**（`lib/group.js`）：按 mtime 的进程级清扫（默认 7 天），
+  不再只靠「读到时才发现过期」。
+- **下载静默覆盖**（`lib/pan.js` / `lib/group.js`）：无 size 校验的单请求下载与群文件下载
+  遇到同名文件默认拒绝（等价 `flag:"wx"`），`--force` 才覆盖。
+- **本地路径脱敏口径不一**（`bin/bdp.js` / `lib/pan.js`）：文本分支与 JSON 分支统一走
+  `redactLocalPaths`。
+- **SQL LIKE 兜底缺 ESCAPE 子句**（`lib/index-store.js`）：转义了 `%`/`_` 却没声明
+  `ESCAPE '\'`，反斜杠转义不生效。
+
+### 🧪 测试
+
+- 新增 `test/postinstall-security.test.js`（12 项）：sha256 期望值解析/注入/拒绝、
+  校验失败必删文件、纯 Node 解压（store 与 deflate 两种）、含单引号路径、zip-slip、
+  源码无 `execSync` 与命令串拼接。
+- 新增 `test/cred-argv.test.js`（5 项）：`curlGet/curlPost/curlRange` 的 argv 不含
+  BDUSS/STOKEN、header 走 stdin、config 编码的换行/引号转义。
+- 扩展 `test/mcp-http.test.js`（+9 项）：`?token=` 失效、跨源 403、白名单、路由精确匹配、
+  Content-Type 415、Bearer 大小写、超时字段、body 槽位 503、`--json-file` 不含明文令牌。
+- 扩展 `test/partial.test.js`（+4 项）：gid 穿越载荷、`sanitizeGid`、CLI 拒绝非数字 gid。
+- 新增 `test/security-hardening.test.js`（11 项）：`DEFAULT_UA` 为空时的回落、
+  闸门按扇出计费与 `createGate` 排队、缓存按 mtime 清扫、群文件/zip 下载的覆盖保护、
+  `bdp cache` 文本与 JSON 同口径脱敏、`hardenFileMode` 与 config.json 权限。
+- 扩展 `test/index-store.test.js`（+1 项）：LIKE 兜底的 `ESCAPE` 生效。
+- 扩展 `test/tmp-leak-guard.test.js`（+1 项）：端到端脚本覆盖 `~/.bdp` 与 `Downloads/`。
+- 测试总数 525 → **568**。
+- `baiduwangpan-skill.zip` 已重建（43,756 字节 / 8 个文件；SKILL.md 的鉴权说明同步更新）。
+
+-----
+
 ## 未发布 — 2026-11-25
 
 > 主题：**把测试临时目录泄漏从「只堵了 2 个前缀」扩到整个前缀族** ——

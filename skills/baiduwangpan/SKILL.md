@@ -200,10 +200,14 @@ curl -X POST http://127.0.0.1:8765/mcp \
 | `GET /health` | 健康检查，**无需令牌**（探活用） |
 
 > **安全设计**：默认只绑定 `127.0.0.1`（不对外网暴露）；
-> 必须带 `Authorization: Bearer <token>` 或 `?token=`；
-> 令牌默认随机生成（24 字节 = 48 位十六进制），`--token-file` 落盘时权限 600（POSIX 生效）；
-> 令牌用常量时间比较（防时序攻击）。`--token` 至少 16 个字符，更短会被拒绝。
-> 请求体上限 **8MB（按字节计）**，超限返回 413。
+> **只认** `Authorization: Bearer <token>`（scheme 大小写不敏感）——`?token=` 已移除
+> （URL 里的令牌会进 access log / 浏览器历史 / Referer / 终端 history）；
+> 跨源请求需在 `BDP_MCP_ALLOWED_ORIGINS` 白名单里（默认空 = 拒绝一切带 Origin 的请求）；
+> Content-Type 强制 `application/json`；路由精确匹配 `POST /mcp`；
+> 令牌默认随机生成（24 字节 = 48 位十六进制），`--token-file` 落盘时权限 600
+> （Windows 上补 icacls 收紧 ACL）；令牌用常量时间比较（防时序攻击）。
+> `--token` 至少 16 个字符，更短会被拒绝。
+> 请求体上限 **8MB（按字节计）**，超限返回 413；读 body 前先占并发槽位。
 > ⚠️ **任何非回环 `--host` 都会暴露到本机之外** —— 包括 `::`（Windows 上是双栈，等价于 `0.0.0.0`）。
 > 要对外暴露必须显式指定 `--host`，**务必自行加反向代理与 TLS**。
 

@@ -165,3 +165,36 @@ test("闸门 ⑤（端到端，默认关闭）：全量跑完后系统 TEMP 的 
   const r = spawnSync(process.execPath, [script], { encoding: "utf-8", timeout: 600000 });
   assert.equal(r.status, 0, "端到端闸门没过（脚本会打印实测数字）：\n" + (r.stdout || "") + (r.stderr || ""));
 });
+
+// ── P2-13：端到端脚本的覆盖范围要包住 ~/.bdp 与工作目录 Downloads/ ─────────
+//
+// 回归背景：tmp-leak-check.js 只数「系统 TEMP 的 bdp-*」与「仓内 .tmp/」，
+// 但产品自己还写 ~/.bdp/（config / 浏览器 profile / 群缓存），测试也可能往
+// 工作目录 Downloads/ 落文件 —— 这两处此前完全没有闸门。
+test("端到端脚本覆盖 ~/.bdp 与 Downloads/（不再只盯 TEMP 与 .tmp/）", () => {
+  const leak = require(path.join(ROOT, "scripts", "tmp-leak-check.js"));
+  assert.equal(typeof leak.homeBdpState, "function", "应导出 homeBdpState");
+  assert.equal(typeof leak.downloadsState, "function", "应导出 downloadsState");
+
+  // 造两个受控目录，断言状态函数能看见里面的东西（且是相对路径的稳定形态）
+  const home = store.makeTempDir("bdp-leak-home-");
+  const dl = store.makeTempDir("bdp-leak-dl-");
+  fs.mkdirSync(path.join(home, "cache"), { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), "{}");
+  fs.writeFileSync(path.join(home, "cache", "abc.json"), "{}");
+  fs.writeFileSync(path.join(dl, "a.bin"), "x");
+
+  const homeState = leak.homeBdpState({ home });
+  const dlState = leak.downloadsState({ downloadsDir: dl });
+  assert.deepEqual(homeState, ["cache/", "cache/abc.json", "config.json"]);
+  assert.deepEqual(dlState, ["a.bin"]);
+
+  // 目录不存在 → 空数组（不抛）
+  assert.deepEqual(leak.homeBdpState({ home: path.join(home, "nope") }), []);
+  assert.deepEqual(leak.downloadsState({ downloadsDir: path.join(dl, "nope") }), []);
+
+  // 新增条目的判定口径（脚本里就是 before.filter(not in after) 的反向）
+  fs.writeFileSync(path.join(dl, "b.bin"), "y");
+  const after = leak.downloadsState({ downloadsDir: dl });
+  assert.deepEqual(after.filter((n) => !dlState.includes(n)), ["b.bin"]);
+});

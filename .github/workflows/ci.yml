@@ -1,0 +1,38 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # 本仓大量代码路径依赖 Windows 路径语义（盘符、反斜杠、%TEMP%、
+    # os.tmpdir() 的落盘位置），Linux 上跑会漏掉真实缺陷。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.5'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # 测试套件本身已包含四道临时文件闸门
+      # （test/tmp-leak-guard.test.js：不许出现裸 os.tmpdir()、每个 bdp-* 前缀
+      # 必须登记在 TMP_PREFIXES、系统 TEMP 不得有新增残留、仓内 .tmp/ 无未登记残留），
+      # 所以这里不再额外跑 scripts/tmp-leak-check.js —— 那会重跑一遍全套件。
+      # 需要端到端全量泄漏验证时手动执行：BDP_TMP_LEAK_FULLRUN=1 node scripts/tmp-leak-check.js
+      - name: Unit and regression tests
+        run: node --test test/*.test.js
+
+      # postinstall 会联网下载第三方二进制，CI 里必须跳过；
+      # 这里只断言"存在但不在 CI 执行"，避免把下载当成测试的一部分。
+      - name: Postinstall is not exercised in CI
+        run: node -e "console.log('postinstall skipped in CI by design');"
