@@ -108,7 +108,7 @@
 
 ### 🧪 测试
 
-- 新增 `test/audit-batch1-main.test.js`（30 条）：A1-A3 / B4-B6 / B8 / B9 / C1-C5 / C9 / D1-D4 / E1-E2
+- 新增 `test/audit-batch1-main.test.js`（31 条）：A1-A3 / B4-B6 / B8 / B9 / C1-C5 / C9 / D1-D4 / E1-E2
   的回归测试（库层用假引擎 + 假 http，CLI 层用 preload 夹具；全程不登录、不碰真实网盘）。
 - 新增 `test/audit-batch1-a.test.js`（28 条）：B1/B2/B7/B3/C6/C7/C8 的回归测试。
 - 新增 `test/audit-batch1-c.test.js`（13 条）：C10 / D4 / D3 的回归测试。
@@ -116,7 +116,7 @@
   CLI 级测试用的假引擎 / 假群聊模块夹具。
 - 扩展 `test/config.test.js`（profile 语义）、`test/fixes.test.js`（掩码口径）、
   `test/cli-flag-guards.test.js`（`--profile` 只接受已存在的 profile）、`test/audit-v192.test.js`。
-- 测试总数 568 → **642**。
+- 测试总数 568 → **643**。
 - `baiduwangpan-skill.zip` 已重建（44,611 字节 / 8 个文件；SKILL.md 与 commands.md 同步更新）。
 
 ---
