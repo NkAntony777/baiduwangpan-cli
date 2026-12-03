@@ -73,7 +73,7 @@ function resetGlobal(values = {}) {
 test("useProfile activates a profile and setAuth writes into it", () => {
   resetGlobal({ bduss: "global-bduss", stoken: "global-stoken", maxBytes: 2048 });
 
-  assert.equal(config.useProfile("svip"), "svip");
+  assert.equal(config.ensureProfile("svip"), "svip");
   assert.equal(config.getProfile(), "svip");
   config.setAuth({ bduss: "svip-bduss", stoken: "svip-stoken", webTransport: "browser" });
 
@@ -97,21 +97,34 @@ test("useProfile activates a profile and setAuth writes into it", () => {
   config.unsetProfile();
 });
 
-test("get() falls back to global auth fields the profile does not override", () => {
+test("get(): 激活 profile 时凭证**不继承全局**（profile 是独立账号作用域）", () => {
   resetGlobal({ bduss: "global-bduss", stoken: "global-stoken", cookie: "BDUSS=global-cookie" });
-  config.useProfile("svip");
+  config.ensureProfile("svip");
   config.setAuth({ bduss: "svip-bduss", stoken: "svip-stoken" });
 
   const merged = config.get();
   assert.equal(merged.bduss, "svip-bduss");
-  assert.equal(merged.cookie, "BDUSS=global-cookie", "profile without cookie falls back to global");
-  assert.equal(merged.webTransport, "native", "defaults still apply under profile");
+  // 此前 cookie 会回落到全局 —— 于是「只写了 bduss 的 profile」会拿全局的 stoken
+  // 去配对，两条凭证不配套，远端返回莫名其妙的鉴权错误。
+  assert.equal(merged.cookie, "", "profile 未设置 cookie 就不继承全局 cookie");
+  assert.equal(merged.webTransport, "native", "非凭证字段仍走默认值/全局");
+  config.unsetProfile();
+});
+
+test("get(): 空 profile 不继承全局凭证（不能显示已登录）", () => {
+  resetGlobal({ bduss: "global-bduss", stoken: "global-stoken" });
+  config.ensureProfile("fresh");
+
+  const merged = config.get();
+  assert.equal(merged.bduss, "", "空 profile 不得继承全局 bduss");
+  assert.equal(merged.stoken, "", "空 profile 不得继承全局 stoken");
+  assert.equal(config.isLoggedIn(), false, "空 profile 未登录");
   config.unsetProfile();
 });
 
 test("profile cannot override global pcsPath/ua/maxBytes (hand-edited profile ignored)", () => {
   resetGlobal({ bduss: "g", stoken: "g", maxBytes: 4096 });
-  config.useProfile("svip");
+  config.ensureProfile("svip");
   const cfg = config.load();
   cfg.profiles.svip.maxBytes = 9999;
   cfg.profiles.svip.pcsPath = "/fake/path";
@@ -125,11 +138,11 @@ test("profile cannot override global pcsPath/ua/maxBytes (hand-edited profile ig
 
 test("setAuth with active profile preserves other profiles and global fields", () => {
   resetGlobal({ bduss: "g", stoken: "g" });
-  config.useProfile("svip");
+  config.ensureProfile("svip");
   config.setAuth({ bduss: "svip-bduss", stoken: "svip-stoken" });
-  config.useProfile("work");
+  config.ensureProfile("work");
   config.setAuth({ bduss: "work-bduss" });
-  config.useProfile("svip");
+  config.ensureProfile("svip");
   config.setAuth({ bduss: "svip-bduss2", stoken: "svip-stoken" });
 
   const cfg = config.load();
@@ -142,15 +155,17 @@ test("setAuth with active profile preserves other profiles and global fields", (
 
 test("listProfiles returns [{name, bduss?}] in stored order", () => {
   resetGlobal();
-  config.useProfile("svip");
+  config.ensureProfile("svip");
   config.setAuth({ bduss: "svip-bduss", stoken: "svip-stoken" });
-  config.useProfile("work");
+  config.ensureProfile("work");
   config.setAuth({ bduss: "work-bduss" });
-  config.useProfile("empty");
+  config.ensureProfile("empty");
 
+  // bduss 必须掩码 —— 它就是完整的网盘会话凭据，
+  // 而 `bdp profile list --json` 是 Agent 优先调用的接口。
   assert.deepEqual(config.listProfiles(), [
-    { name: "svip", bduss: "svip-bduss" },
-    { name: "work", bduss: "work-bduss" },
+    { name: "svip", bduss: "***set***" },
+    { name: "work", bduss: "***set***" },
     { name: "empty" },
   ]);
   assert.equal(config.getProfile(), "empty");
@@ -159,7 +174,7 @@ test("listProfiles returns [{name, bduss?}] in stored order", () => {
 
 test("useProfile('') / unsetProfile switch back to global and setAuth writes global again", () => {
   resetGlobal({ bduss: "global-bduss", stoken: "global-stoken" });
-  config.useProfile("svip");
+  config.ensureProfile("svip");
   config.setAuth({ bduss: "svip-bduss", stoken: "svip-stoken" });
   assert.equal(config.get().bduss, "svip-bduss");
 
@@ -175,13 +190,38 @@ test("useProfile('') / unsetProfile switch back to global and setAuth writes glo
   assert.equal(config.get().bduss, "new-global-bduss");
 });
 
-test("useProfile creates an empty profile for a new name", () => {
+test("useProfile 拒绝不存在的 profile（拼错名报错，不新建也不激活）", () => {
   resetGlobal();
-  config.useProfile("brand-new");
+  assert.throws(
+    () => config.useProfile("brand-new"),
+    (e) => e && e.code === "EBDP_PROFILE_NOT_FOUND",
+    "不存在的 profile 必须报错"
+  );
+  const cfg = config.load();
+  assert.deepEqual(cfg.profiles, undefined, "不得静默建出空 profile");
+  assert.equal(cfg.activeProfile, undefined, "不得静默激活");
+});
+
+test("ensureProfile 才会建号（显式登录路径）", () => {
+  resetGlobal();
+  assert.equal(config.ensureProfile("brand-new"), "brand-new");
   const cfg = config.load();
   assert.deepEqual(cfg.profiles["brand-new"], {});
   assert.equal(cfg.activeProfile, "brand-new");
   config.unsetProfile();
+});
+
+test("profile 名必须合法（拒绝 __proto__ 等危险名与路径穿越）", () => {
+  resetGlobal();
+  for (const bad of ["__proto__", "constructor", "prototype", "a/b", "..", "", " ", "-x"]) {
+    assert.throws(
+      () => config.ensureProfile(bad),
+      (e) => e && e.code === "EBDP_PROFILE_INVALID_NAME",
+      "profile 名 " + JSON.stringify(bad) + " 必须被拒绝"
+    );
+  }
+  const cfg = config.load();
+  assert.equal(cfg.profiles, undefined, "非法名不得落进配置");
 });
 
 test("no profile configured: get/setAuth behave exactly as before", () => {

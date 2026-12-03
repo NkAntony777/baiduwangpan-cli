@@ -130,7 +130,7 @@ test("organize: 扩展名去尾部空格；负数 mtime 不落到 1970", () => {
 
 test("config: 激活 profile 时 --set 写入 profile（不再是静默空操作）", () => {
   config.save({});
-  config.useProfile("work");
+  config.ensureProfile("work");
   config.setAuth({ bduss: "b", stoken: "s", webTransport: "curl" });
   assert.equal(config.get().webTransport, "curl");
 
