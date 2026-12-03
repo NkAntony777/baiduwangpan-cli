@@ -657,3 +657,19 @@ test("E2/C1: bdp put 失败时退出码必须非 0 且信封 ok:false", () => {
   assert.ok(j.error, "必须有 error 字段: " + r.stdout);
   assert.equal(j.reason, "skipped-existing", "要能区分「被跳过」: " + r.stdout);
 });
+
+test("B4/B9: 未登录时凭据字段的哨兵值不得被兜底掩码改成 ***set***", () => {
+  const dir = makeTempDir("bdp-audit-cli-cfg-");
+  fs.writeFileSync(
+    path.join(dir, "config.json"),
+    JSON.stringify({ webTransport: "curl" }),
+    "utf-8"
+  );
+  const r = runCli(["whoami", "--json"], { cfgDir: dir });
+  assert.equal(r.status, 0, r.stderr);
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.loggedIn, false);
+  assert.equal(j.bduss, "missing", "未登录时不得报成 ***set***（信封会自相矛盾）: " + r.stdout);
+  assert.equal(j.stoken, "missing");
+  assert.equal(j.ok, true);
+});

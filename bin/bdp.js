@@ -142,6 +142,10 @@ let jsonEmitted = false;
 // 掩码口径与 whoami / login / config / profile list 一致（"***set***"）。
 // 单独做一层兜底的意义：将来某条命令把凭证塞进信封时，**默认**就是安全的。
 const ENVELOPE_SECRET_KEYS = new Set(["bduss", "stoken", "cookie"]);
+// 这些值**不是**凭证，只是占位/已掩码的哨兵 —— 兜底掩码必须放过它们。
+// （此前把 "missing" 也打成了 "***set***" —— 未登录时信封自相矛盾：
+//   loggedIn:false 却 bduss:"***set***"。）
+const ENVELOPE_SECRET_SENTINELS = new Set(["", "missing", "(not set)", "***set***"]);
 
 /**
  * 把信封里的凭证键统一掩码。
@@ -163,7 +167,11 @@ function redactEnvelopeSecrets(value, depth = 0, allowSecrets = false) {
   const out = {};
   for (const [k, v] of Object.entries(value)) {
     let nv = v;
-    if (ENVELOPE_SECRET_KEYS.has(k) && typeof v === "string" && v !== "") {
+    if (
+      ENVELOPE_SECRET_KEYS.has(k) &&
+      typeof v === "string" &&
+      !ENVELOPE_SECRET_SENTINELS.has(v)
+    ) {
       nv = "***set***";
       changed = true;
     } else {
