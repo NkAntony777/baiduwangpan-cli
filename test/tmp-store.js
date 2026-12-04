@@ -59,6 +59,7 @@ const TMP_PREFIXES = [
   "bdp-audit-cfg-",
   "bdp-audit-cli-cfg-",
   "bdp-audit-engine-",
+  "bdp-audit-r3-",
   "bdp-audit1113-",
   "bdp-audit1113-cfg-",
   "bdp-bench-",
