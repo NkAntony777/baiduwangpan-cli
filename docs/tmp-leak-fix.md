@@ -181,7 +181,7 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-global.ps1
 
 ⇒ 首修是对的，但**只堵了漏口的 1/34**。本节把它扩到整个前缀族。
 
-### 8.2 前缀全族登记表（46 条，代码为准）
+### 8.2 前缀全族登记表（66 条，代码为准）
 
 登记在册：`test/tmp-store.js` 的 `TMP_PREFIXES`（**唯一事实来源**）。
 新增前缀必须同时改这里与本表，否则 `test/tmp-leak-guard.test.js` 闸门 ② 会红。
@@ -214,6 +214,7 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-global.ps1
 | `bdp-audit-cfg-` | `test/audit-fixes.test.js` | `makeTempDir` · scope:file |
 | `bdp-audit-cli-cfg-` | `test/audit-fixes.test.js` | `makeTempDir` |
 | `bdp-audit-engine-` | `test/audit-fixes.test.js` | `makeTempDir` |
+| `bdp-audit-r3-` | `test/audit-r3.test.js` | `makeTempDir`（scope:file 配置 + 用例级脚本/输出目录） |
 | `bdp-audit1113-` | `test/audit-v1113.test.js` | `makeTempDir` · scope:file |
 | `bdp-audit1113-cfg-` | `test/audit-v1113.test.js` | `makeTempDir` |
 | `bdp-bench-` | `scripts/bench-concurrency.js` | **产品/脚本侧** → `lib/scratch.js` |
@@ -258,8 +259,8 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-global.ps1
 | # | 机制 | 落点 |
 | --- | --- | --- |
 | ① | **落点统一**：仓内 `<repo>/.tmp/`（D 盘），产品代码与测试共用一个原语 | `lib/scratch.js`（产品/脚本侧）+ `test/tmp-store.js`（测试侧） |
-| ② | **四道钩子全装配**：**51 个测试文件全部** `require("./tmp-helper")`（require 即装钩子） | `test/tmp-helper.js` |
-| ③ | **前缀全族登记**：46 条前缀进 `TMP_PREFIXES`，清扫/计数/判废同一把尺子 | `test/tmp-store.js` |
+| ② | **四道钩子全装配**：74 个测试文件里 72 个 `require("./tmp-helper")`（require 即装钩子；`node-engine-floor.test.js` 不落临时目录，`postinstall-assets.test.js` 尚未接入，留待低优先清理） | `test/tmp-helper.js` |
+| ③ | **前缀全族登记**：66 条前缀进 `TMP_PREFIXES`，清扫/计数/判废同一把尺子 | `test/tmp-store.js` |
 | ④ | **启动清扫默认扫两处**：仓内 `.tmp/` + **系统 TEMP**（同前缀族、超 6h 的旧目录） | `sweepStaleTempDirs()` |
 
 **为什么要有 `lib/scratch.js`**：`test/` **不进 npm 包**（`package.json` 的 `files`

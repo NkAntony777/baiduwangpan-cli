@@ -24,7 +24,7 @@
 - **根因**：1.0.x 的 `config.json` 里有 `pcsPath: "E:\...\BaiduPCS-Go.exe"`（绝对路径），
   但 1.1.0 的 `bdp config` 显示 `pcsPath: "BaiduPCS-Go"`（默认值，无路径），
   导致 `search/cat/get/grep` 等需要 BaiduPCS-Go 引擎的命令全部失败
-- **修复方式（已采用）**：手动编辑 `C:/Users/Anthony/.bdp/config.json` 加上
+- **修复方式（已采用）**：手动编辑 `~/.bdp/config.json`（用户数据目录下的配置文件）加上
   `"pcsPath": "E:\\npm-global\\node_modules\\baiduwangpan-cli\\BaiduPCS-Go-v4.0.1-windows-x64\\BaiduPCS-Go.exe"`
 - **建议**：
   1. 升级时保留 `pcsPath`

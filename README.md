@@ -50,7 +50,7 @@
 | **读取后 N 行** | `bdp tail -n 30 /文档/log.txt` | 免下载 |
 | **搜索文件内容** | `bdp grep "关键词" /文档/file.txt` | 免下载 |
 | 预览文件 | `bdp peek /文档/report.pdf` | 类型检测 + 前 10 行 + md5/ctime |
-| **全类型预览** | `bdp preview /文档/报告.pdf` | PDF 文本 / ZIP 目录 / DOCX / XLSX / 图片尺寸 |
+| **全类型预览** | `bdp preview /文档/报告.pdf` | PDF 文本 / ZIP 目录 / DOCX / XLSX / 图片尺寸；单次读取上限 512 KiB，读不完时显式标 `truncated:true`（ZIP 另给 `declaredEntryCount`） |
 | **查重复文件** | `bdp dedup /med` | 自动反混淆 md5，报告可释放空间 |
 | **建立全文索引** | `bdp index build /中医` | 本地 SQLite FTS5，增量更新 |
 | **检索内容** | `bdp ask "甘草配伍"` | 基于索引搜正文，不只搜文件名 |
@@ -181,11 +181,11 @@ bdp gdownload 539478953581833690 954615608563687 -o ./downloads
 
 | 主题 | 说明 |
 |:-----|:-----|
-| **统一响应信封** | 所有 `--json` 输出追加 `meta`（`command`/`version`/`profile`/`elapsedMs`），**只追加不改既有字段**；`--no-meta` 可关闭。返回**裸数组**的历史接口（`groups`/`gshares`/`--legacy-json`/`share cancel`）不加 |
+| **统一响应信封** | 所有 `--json` 输出追加 `meta`（`command`/`version`/`profile`/`elapsedMs`），**只追加不改既有字段**；`--no-meta` 可关闭。返回**裸数组**的历史接口（`groups`/`gshares`/`--legacy-json`）不加；`share cancel --json` 自 1.16.0 起也是对象信封（`results` / `cancelled` / `failed` + `ok`，1.15.x 是裸数组） |
 | **结构化错误码** | 错误码表抽到 `lib/error-codes.js`，CLI `bdp error --json` 与 MCP `bdp_error` 返回**同一份结构**；每条错误带 `severity`（`retryable`/`fatal`/`user-error`/`unknown`）与 `action`（建议的下一步） |
 | **信封带成功标识** | `--json` 的**操作信封**顶层带 `ok`（成功 `true` / 失败 `false`），不必再靠「顶层字段名各不相同」猜成败；`bdp error` 是查表命令、返回的就是错误码描述本身，不带 `ok` |
 | **结论与内部细节分层** | 每条错误码拆成 `description`（结论）与 `internalDetail`（实测记录/实现坑）。**默认只下发结论**；CLI `--verbose` / MCP `{"verbose":true}` 才给内部细节 |
-| **提示注入防线** | 所有返回值都清洗控制字符与 Unicode 格式字符，正文类字段包上 `<untrusted_file>…</untrusted_file>` 边界标记；错误消息同样净化并中和伪标记 |
+| **提示注入防线** | 所有返回值都清洗控制字符与 Unicode 格式字符，正文类字段包上 `<untrusted_file>…</untrusted_file>` 边界标记；引擎原文字段 `raw` 包上 `<untrusted_engine_output>…</untrusted_engine_output>`（引擎会把远端文件名 / 错误文本原样回显，CLI `--json` / `--json-file` 与 MCP 同口径）；错误消息同样净化并中和伪标记 |
 | **凭证默认脱敏** | `bdp config` / `bdp config --json` 默认对 BDUSS/STOKEN 脱敏（`"redacted": true`），仅 `--show-secrets` 才输出原值 |
 | **失败不再伪装成功** | 引擎失败时退出码可能仍是 0，因此成功与否**只看输出文本**：`ls`/`get`/`put` 失败统一以退出码 1 结束，JSON 带 `{"error","errno"}`；`rm`/`rename`/`share set` 未确认即成功同样被堵 |
 | **扫描全失败不再算成功** | `bdp index build` 每个目录都扫失败 ⇒ `ok:false` + 退出码 1 且**不刷新 `indexed_at`**；部分失败 ⇒ `status:"partial"`（`ask`/`doctor` 同步标 `partial`）。`bdp du` 扫描全失败同样报错（`size:0` 不代表目录是空的） |
@@ -262,6 +262,8 @@ bdp profile list / use <name>    多账号 profile 管理
 bdp serve --mcp                 启动 MCP 服务器 (stdio) -- 23 个带 schema 的工具
 bdp serve --mcp --http [--port N] [--host H] [--token T]  MCP over HTTP
                               (默认仅绑 127.0.0.1 + Bearer 令牌; /health 免令牌)
+bdp serve --json                 只查看 MCP 模式信息，不启动服务 (信封标 started:false;
+                              --mcp 不能与 --json 同用: stdout 是 JSON-RPC 通道)
 bdp config --set <key> <value>  设置配置项 (白名单: webTransport/maxBytes/ua/pcsPath)
 bdp doctor                       健康检查 (登录/配置/引擎/索引新鲜度; ok=false 时退出码 1)
 bdp help [command]               帮助总览 / 单命令详情 (--json 结构化输出)
@@ -297,7 +299,7 @@ bdp error --list [--json]       列出全部已知错误码
 
 ### 通用选项
 
-> 当前共 **41** 条 CLI 命令、**23** 个 MCP 工具、**22** 个内置错误码（14 条 errno + 8 条离线下载任务状态）。
+> 当前共 **41** 条 CLI 命令、**23** 个 MCP 工具、**23** 个内置错误码（15 条 errno / MCP 侧错误码 + 8 条离线下载任务状态）。
 
 ### 个人版共享文件夹（右键“共享”）
 
@@ -744,11 +746,12 @@ BDP_PCS_SHA256_BAIDUPCS_GO_V4_0_2_WINDOWS_X64_ZIP=<64位hex> npm install   # 平
 |:--|:--|:--|
 | `bdp rm /` | **拒绝删网盘根目录** | 删根不是「删一个目录」—— 它让整个网盘在当前账号视图里空掉，且无法撤销 |
 | `bdp put <本地文件>` | **拒绝上传凭证/身份类文件**（`config.json`、`.env`、`.npmrc`、`id_rsa`、`.git-credentials` …） | 上传 = 复制到**可被分享**的网盘，等于凭证外泄 |
-| `bdp get -o <本地路径>` | **拒绝写入凭证/身份类路径** | 下载会覆盖它 ⇒ 凭证被网盘内容替换 |
+| `bdp get -o <本地路径>` | **拒绝写入凭证/身份类路径**；落点文件名是凭证类（如远端叫 `config.json`）也拒绝 | 下载会覆盖它 ⇒ 凭证被网盘内容替换（目录不敏感、落点敏感的情况同样拦） |
+| MCP `bdp_remove` / `bdp_put` / `bdp_get` | **与 CLI 同一套护栏**：拒绝删网盘根、拒绝上传凭证类本地文件、拒绝把 `outDir` 指向凭证目录 | 拒绝是结构化的 `code:-32002` `BDP_GUARD_DENIED`（`severity:"user-error"`，带 `reason`：`root-path` / `sensitive-local-upload` / `sensitive-local-write`）—— 是策略拒绝，不要原样重试 |
 | MCP `bdp_move` | 必须传 `confirm=true`（布尔） | 移动会让源路径消失（不等同拷贝） |
 | 用户正则（`--regex` / regex 模式） | 拦「嵌套量词」正则（`(.+)+` / `(a*)*`）与超长正则 | 灾难性回溯（ReDoS）匹配失败时耗时指数级，能把进程卡死 |
 
-护栏的判定口径集中在 `lib/guard.js`（库与 CLI 共用），不散落在各命令里。
+护栏的判定口径集中在 `lib/guard.js`（CLI 与 MCP 共用同一份），不散落在各命令里；护栏拒绝在 CLI 侧是 `ok:false` + `reason` + 退出码 1，在 MCP 侧是 `-32002`（`bdp error -32002` 可查）。
 
 ### 6) 账号隔离
 

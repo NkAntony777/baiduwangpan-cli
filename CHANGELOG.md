@@ -4,6 +4,57 @@
 
 -----
 
+## v1.16.0 — 2026-12-05（审计返工：tail 0 行 / DoS 封顶显式化 / share cancel 契约 / 四项回归测试）
+
+> 主题：04a6a7f 在独立审计中被判不通过：tail -n 0 新回归、ZIP/PDF 封顶静默截断、
+> share cancel --json 契约破坏、四项改动零回归测试。本版全部修完，并以「修前红、修复后绿」钉住。
+> share cancel --json 保留对象形状，**按 minor（1.16.0）发布**。
+
+### 🔴 失败不得再被包装成成功
+
+- **`bdp tail -n 0` / `head -n 0`**：修前 `tail -n 0` 的 JSON 报 `lines:0` 却返回全部行
+  （`slice(-0) === slice(0)`）；现在 0 行直接返回 `[]`，不发 Range（路径不存在仍报错）。
+- **ZIP 中央目录超过 512 KiB**：修前只解析出 7,490 / 声明 20,000 条却当成全部；
+  现在 `truncated:true` + `declaredEntryCount` + `truncatedReason:"central-directory-cap"` + `limitBytes`，
+  `entryCount` 只代表实际列出的条数。
+- **PDF ToUnicode CMap 总写入超限**：修前 `bfchar` 完全不计数、`bfrange` 还多放行 1 条
+  （实测 1,048,577 条不报错）；现在 bfchar / bfrange（数组与连续形式）共用 1,048,576 条总上限，
+  超限显式抛 `PDF_CMAP_LIMIT`，不输出残缺文本。
+- **JSON 部分失败退出码**：`organize` / `dedup` / `rm` / `share cancel` 部分失败统一
+  `ok:false` + `reason:"partial-failure"` + `error` + 退出码 1（04a6a7f 已有，本版补回归测试）。
+
+### 🟡 公开契约与安全语义
+
+- **`share cancel --json` 是对象信封**：`{ results, cancelled, failed, ok, error?, reason? }`
+  （1.15.x 是裸数组）。这是破坏性 schema 变更，所以按 **minor 1.16.0** 发；直接迭代顶层的旧调用方
+  需要改读 `results`。README / SKILL / commands / troubleshooting 四份文档已同步。
+- **MCP 护栏拒绝是 `-32002` `BDP_GUARD_DENIED`**（`severity:"user-error"`、`retryable:false`、
+  保留 `reason`），不再落到 `-32000` / `TOOL_ERROR` / `unknown`，action 不再引导提 Issue。
+  覆盖 `bdp_remove` 删根（`root-path`）、`bdp_put` 上传凭证文件（`sensitive-local-upload`）、
+  `bdp_get` 写入凭证目录（`sensitive-local-write`）；`bdp error -32002` 可查。
+- **`raw` 引擎原文标记落地**：CLI `--json` / `--json-file` 的两个出口（`emitJson()` / `output()`）
+  与 MCP 统一给 `raw` 包 `<untrusted_engine_output>…</untrusted_engine_output>`，伪造闭合标记会被中和。
+- **`serve --json`**：不带 `--mcp` 时只返回模式描述，显式 `started:false`；`--mcp` 与 `--json`
+  同用会明确报错退出 1（stdout 是 JSON-RPC 通道），不再报 `ok:true` 却根本没起服务。
+- 公开仓 `docs/upgrade-report-bdp-1.1.0.md` 的真实用户名绝对路径已清除（改为 `~/.bdp/config.json`）。
+
+### 🧪 回归测试与发布面
+
+- 新增 `test/audit-r3.test.js`（39 条）与可编排引擎夹具 `test/fixtures/fake-script-preload.js`：
+  MCP 三处护栏接线、CLI 两处 raw 标记接线、organize/dedup/rm/share cancel 部分失败退出码、
+  serve started:false、CLI/MCP/ZIP/PDF 四处 DoS 封顶、tail/head 0 行、配置解析错误不回显凭证片段、
+  `busy_timeout=10000`、写库失败算 partial、引擎登录失败原因净化。
+- **「修复前红、修复后绿」**：修前 39 条中 **11 条红**（tail 0 行 / ZIP/PDF 封顶 / share cancel 文档 /
+  MCP 护栏映射）；修后 **39/39 全绿**。四项 04a6a7f 既有改动的变异抽验：
+  A 撤 MCP 护栏 ⇒ 3 条用例红；B JSON 部分失败仍退出 0 ⇒ 4 条红；C 撤 DoS 封顶 ⇒ 7 条红；
+  D 撤 raw 标记 ⇒ 3 条红；还原后全部恢复绿色。
+- 升级提示（沿用 v1.15.2）：索引按 profile 隔离后，需要重新 `bdp index build` 建立各 profile 的独立索引。
+- 测试总数 812 → **851**（844 pass / 0 fail / 7 skipped；无新增 skip）。
+- `baiduwangpan-skill.zip` 已重建（**54,900 字节** / 8 个文件；逐文件与 `skills/baiduwangpan/`
+  源文件 **8/8 字节一致**）。
+
+-----
+
 ## v1.15.2 — 2026-12-03（失败不再被包装成成功 + size 口径 + 落盘路径 + 索引新鲜度单一口径 + 浏览器交棒接管）
 
 > 主题：v1.15.1 发布后，用**真实链路**（netdisk-search 检索 → 交接清单 → bdp transfer → get → 校验落盘）

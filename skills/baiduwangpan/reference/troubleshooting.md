@@ -121,9 +121,10 @@ v1.6.x 及更早版本里，`ls`/`get`/`put` 在失败时**仍返回退出码 0*
 - 引擎输出中的错误信号（"遇到错误, 远端服务器返回错误, 代码: N"）会被解析并抛错
 - 整次失败以退出码 1 结束，`--json` 输出带 `{"error": "..."}`；拿得到 errno 时还有 `errno`
 - `get` 额外检测"引擎返回 0 字节但远端应有大小"的情况
-- 批量命令**部分失败**也是退出码 1，但 `--json` 不一定有顶层 `error`：
-  `rm` 看 `failed`，`share cancel` 看数组里的 `ok`，`organize --apply` 看 `applied.failed`，
-  `dedup --remove-duplicates` 看 `removal.failed`
+- 批量命令**部分失败**也是退出码 1：`rm` 看 `failed`，`share cancel` 看顶层 `ok` / `failed`
+  （1.16.0 起是对象信封 `{ results, cancelled, failed, ok, error?, reason? }`，1.15.x 是裸数组），
+  `organize --apply` 看 `applied.failed`，`dedup --remove-duplicates` 看 `removal.failed`。
+  1.16.0 起这些命令部分失败时顶层都是 `ok:false` + `reason:"partial-failure"` + `error`
 
 **Agent 请务必检查退出码，不要只看 stdout 内容。**
 
