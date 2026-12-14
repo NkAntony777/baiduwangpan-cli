@@ -280,3 +280,30 @@ test("索引: LIKE 兜底的 ESCAPE 生效（% 与 _ 按字面量匹配）", () 
     h.close();
   }
 });
+
+test("索引: LIKE 兜底同样遵守 dirPrefix / ext 过滤（不能搜出范围外文件）", () => {
+  const dir = makeTempDir("bdp-idx-");
+  const h = store.openIndex(path.join(dir, "fallback-filter.db"));
+  try {
+    store.upsertFile(h, { path: "/med/a.txt", name: "a.txt", ext: "txt", content: "甘草 内容" });
+    store.upsertFile(h, { path: "/other/b.txt", name: "b.txt", ext: "txt", content: "甘草 内容" });
+    store.upsertFile(h, { path: "/med/c.pdf", name: "c.pdf", ext: "pdf", content: "甘草 内容" });
+    // 路径前缀边界：/medsub 与 /medical 都不算 /med 之下
+    store.upsertFile(h, { path: "/medsub/x.txt", name: "x.txt", ext: "txt", content: "甘草 内容" });
+    store.upsertFile(h, { path: "/medical/y.txt", name: "y.txt", ext: "txt", content: "甘草 内容" });
+    // 让 FTS 查询抛错 → 走 fallbackSearch（LIKE 兜底）
+    h.db.exec("DROP TABLE IF EXISTS fts");
+
+    const scoped = store.search(h, "甘草", { dirPrefix: "/med", limit: 10 });
+    assert.deepEqual(
+      scoped.map((x) => x.path).sort(),
+      ["/med/a.txt", "/med/c.pdf"],
+      "LIKE 兜底必须按路径分段边界过滤，/other 下的文件不能混入"
+    );
+
+    const extOnly = store.search(h, "甘草", { dirPrefix: "/med", ext: "txt", limit: 10 });
+    assert.deepEqual(extOnly.map((x) => x.path), ["/med/a.txt"], "ext 过滤也必须生效");
+  } finally {
+    h.close();
+  }
+});

@@ -221,9 +221,10 @@ bdp organize [path] --by type --apply --yes   # 执行（真实移动网盘文�
 > `year-source` / `source-year`。**非法值会报错退出**（不会静默兜底）。
 
 **扫描完整性**（v1.8.4）：CLI / `--json` / MCP 三处输出都带
-`scanPartial` / `scanPagedOut` / `scanDepthCapped` / `scanFailed` / `scanFailedDirs` / `scanDepthLimit`。
-`scanPartial=true` 表示**计划只覆盖了已扫到的文件** —— 目录扫描失败、深度封顶、分页达上限都会触发，
-此时不要把计划当成全量。`summary.targetExists` / `warnings` 会告诉你有多少目标在网盘上已存在（已自动改名）。
+`scanPartial` / `scanPagedOut` / `scanDepthCapped` / `scanFailed` / `scanFailedDirs` /
+`scanIncompleteDirCount` / `scanIncompleteDirs` / `scanDepthLimit`。
+`scanPartial=true` 表示**计划只覆盖了已扫到的文件** —— 目录扫描失败、深度封顶、分页达上限、
+目录分页中途失败都会触发，此时不要把计划当成全量。`summary.targetExists` / `warnings` 会告诉你有多少目标在网盘上已存在（已自动改名）。
 
 
 ### 统一响应信封（所有 `--json` 输出）
@@ -231,7 +232,7 @@ bdp organize [path] --by type --apply --yes   # 执行（真实移动网盘文�
 v1.9.0 起，每条命令的 `--json` 输出都会**追加**一个 `meta` 字段（只追加，不改任何既有字段）：
 
 ```json
-"meta": { "command": "ls", "version": "1.16.0", "profile": null, "elapsedMs": 42 }
+"meta": { "command": "ls", "version": "1.16.1", "profile": null, "elapsedMs": 42 }
 ```
 
 | 字段 | 含义 |
@@ -410,11 +411,13 @@ bdp dedup /med --remove-duplicates --dry-run
 > 删除前先 `--dry-run` 看完整清单。
 
 **扫描完整性**：命令会如实报告扫描是否完整 ——
-`partial=true` 表示扫描不完整（目录分页达上限 / 有畸形条目 / **有目录扫描失败**），
+`partial=true` 表示扫描不完整（目录分页达上限 / 有畸形条目 / **有目录扫描失败** / **目录分页中途失败**），
 此时结果可能漏报重复文件。`noMd5` 表示有多少文件百度没返回 md5（无法参与精算）。
 v1.8.4 起：`partial` 会把「目录扫描失败」也算进去（此前失败目录里的文件会静默消失）。
 失败目录的**数量**在 `failedDirs`，**路径**在 `failedDirPaths`（最多 20 条）。
-> 注：`organize` 用的字段名不同 —— 数量在 `scanFailed`、路径在 `scanFailedDirs`。
+分页中途失败的目录（前几页已扫到）在 `incompleteDirCount` / `incompleteDirPaths`（最多 20 条），
+MCP `bdp_dedup` 里对应 `scanIncompleteDirCount` / `scanIncompleteDirs`；`depthCapped` 也随 CLI `--json` 输出。
+> 注：`organize` 用的字段名不同 —— 数量在 `scanFailed`、路径在 `scanFailedDirs`，不完整目录在 `scanIncompleteDirCount` / `scanIncompleteDirs`。
 
 ### 性能：并发与传输模式
 
@@ -718,7 +721,7 @@ bdp error --list --json     # 列出全部已知错误码
   "error": "文件或目录不存在",
   "errno": 31066,
   "errorCode": { "code": 31066, "name": "FILE_NOT_FOUND", "severity": "user-error", "retryable": false, "action": "…" },
-  "meta": { "command": "ls", "version": "1.16.0", "profile": null, "elapsedMs": 12 }
+  "meta": { "command": "ls", "version": "1.16.1", "profile": null, "elapsedMs": 12 }
 }
 ```
 

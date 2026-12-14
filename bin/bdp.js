@@ -917,6 +917,8 @@ cmds.organize = async (args, json) => {
     scanDepthCapped: scan.depthCapped,
     scanFailed: scan.failed,
     scanFailedDirs: (scan.failedDirs || []).slice(0, 20),
+    scanIncompleteDirCount: (scan.incompleteDirs || []).length,
+    scanIncompleteDirs: (scan.incompleteDirs || []).slice(0, 20),
     scanDepthLimit: scan.depthLimit,
     summary: result.summary,
     plan: result.plan.slice(0, args.flags.top || 50),
@@ -949,6 +951,7 @@ cmds.organize = async (args, json) => {
       scan.depthCapped && '深度封顶（上限 ' + scan.depthLimit + '）',
       scan.pagedOut && '目录分页达上限',
       scan.failed > 0 && (scan.failed + ' 个目录扫描失败'),
+      scan.incompleteDirs && scan.incompleteDirs.length > 0 && ('目录分页中途失败 ' + scan.incompleteDirs.length + ' 个'),
       scan.badEntries > 0 && '有畸形条目',
     ].filter(Boolean);
     console.log('⚠️ 扫描不完整：' + reasons.join('、') + ' —— 计划只覆盖已扫到的文件');
@@ -2246,9 +2249,12 @@ cmds.dedup = async (args, json) => {
     scannedDirs: result.scannedDirs,
     failedDirs: result.failedDirs,
     failedDirPaths: (result.failedDirPaths || []).slice(0, 20),
+    incompleteDirCount: (result.incompleteDirPaths || []).length,
+    incompleteDirPaths: (result.incompleteDirPaths || []).slice(0, 20),
     partial: result.partial,
     badEntries: result.badEntries,
     pagedOut: result.pagedOut,
+    depthCapped: result.depthCapped,
     obfuscatedMd5: result.obfuscatedCount,
     noMd5: result.noMd5Count,
     clusterCount: clusters.length,
@@ -2293,7 +2299,12 @@ cmds.dedup = async (args, json) => {
   }
   if (result.partial) {
     const reasons = [];
+    if (result.failedDirs) reasons.push(result.failedDirs + ' 个目录扫描失败');
+    if (result.incompleteDirPaths && result.incompleteDirPaths.length) {
+      reasons.push(result.incompleteDirPaths.length + ' 个目录分页中断');
+    }
     if (result.pagedOut) reasons.push('目录分页达上限');
+    if (result.depthCapped) reasons.push('目录深度达上限');
     if (result.badEntries) reasons.push(result.badEntries + ' 个畸形条目');
     if (reasons.length) {
       console.log('⚠️  扫描不完整（' + reasons.join('、') + '）→ 结果可能漏报重复文件');

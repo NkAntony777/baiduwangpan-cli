@@ -43,6 +43,21 @@ test("detectFileType: GBK 编码的中文文本不是二进制", () => {
   assert.equal(r.binary, false, "GBK 中文不应被判为二进制");
 });
 
+test("detectFileType: RIFF 容器按子类型区分 WAV / WEBP / 其他", () => {
+  const riff = (tag) =>
+    Buffer.concat([Buffer.from("RIFF"), Buffer.from([0x24, 0, 0, 0]), Buffer.from(tag), Buffer.from("....")]);
+  const wav = detectFileType(riff("WAVE"), "录音.wav");
+  assert.equal(wav.type, "wav", "WAV 不应被误判成 webp");
+  assert.equal(wav.reason, "magic:wav");
+  const webp = detectFileType(riff("WEBP"), "图片.webp");
+  assert.equal(webp.type, "webp");
+  assert.equal(webp.reason, "magic:webp");
+  const avi = detectFileType(riff("AVI "), "video.avi");
+  assert.equal(avi.binary, true);
+  assert.notEqual(avi.type, "webp", "其他 RIFF 容器不应冒名顶替 webp");
+  assert.equal(detectFileType(Buffer.from("RIFFxxxx"), "a.webp").type, "webp", "太短的 RIFF 仍按扩展名兜底");
+});
+
 test("magicType / hasNul / extOf 基础行为", () => {
   assert.equal(magicType(Buffer.from("%PDF")), "pdf");
   assert.equal(magicType(Buffer.from("hello")), null);

@@ -82,6 +82,37 @@ test("dedup: 返回的越界路径被丢弃（/medsub 不算 /med 的子目录�
   assert.equal(r.partial, true, "越界条目应计为畸形 → partial");
 });
 
+test("dedup: 第 2 页失败/抛异常不得被当成完整扫描（partial=true 且报出目录）", async () => {
+  const bigPage = Array.from({ length: 500 }, (_, i) => ({
+    path: "/root/f" + i + ".txt",
+    server_filename: "f" + i + ".txt",
+    size: 10,
+    md5: "a".repeat(32),
+    isdir: 0,
+    server_mtime: 1,
+  }));
+  // 场景 1：第 2 页返回 errno != 0（限流 / 风控 / 服务端错误）
+  listHandler = async (url) => {
+    const page = Number(new URL(url).searchParams.get("page"));
+    if (page === 1) return { errno: 0, list: bigPage };
+    return { errno: -6, list: [] };
+  };
+  const r1 = await dedup.scanFiles("/root", { concurrency: 1, maxDepth: 12 });
+  assert.equal(r1.files.length, 500);
+  assert.equal(r1.partial, true, "第 2 页失败必须让扫描标为不完整");
+  assert.ok((r1.incompleteDirs || []).includes("/root"), "应报出分页中断的目录");
+
+  // 场景 2：第 2 页请求抛异常
+  listHandler = async (url) => {
+    const page = Number(new URL(url).searchParams.get("page"));
+    if (page === 1) return { errno: 0, list: bigPage };
+    throw new Error("network reset");
+  };
+  const r2 = await dedup.scanFiles("/root", { concurrency: 1, maxDepth: 12 });
+  assert.equal(r2.partial, true, "第 2 页抛异常也必须标为不完整");
+  assert.ok((r2.incompleteDirs || []).includes("/root"), "应报出分页中断的目录");
+});
+
 // ── organize.js ──────────────────────────────────────────
 
 test("organize: 导出 LAYOUTS 白名单", () => {

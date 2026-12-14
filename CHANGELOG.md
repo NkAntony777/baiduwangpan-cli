@@ -4,6 +4,51 @@
 
 -----
 
+## v1.16.1 — 2026-12-15（维护：分页中断 / 预览分发 / RIFF 识别 / LIKE 兜底过滤 + tokenizer 优化）
+
+> 主题：一轮维护修掉 4 处可复现缺陷（均为「失败/类型被静默处理成另一件事」），
+> 并把索引分词的逐字符热点改成字符码判定。新增的输出字段均为向后兼容的追加，按 patch（1.16.1）发布。
+
+### 🔴 正确性修复
+
+- **dedup / index / prune / organize 扫描：目录从第 2 页起失败或抛异常曾被当成完整扫描**。
+  此前首页成功就置 `dirOk = true`，后续页 `errno != 0` 或抛异常时直接跳出循环，
+  结果 `partial=false`、`failed=0`，调用方以为目录已扫全（漏掉后续页文件）。
+  现在中途分页失败记入 `incompleteDirs` 并令 `partial=true`；
+  dedup CLI `--json` 追加 `incompleteDirCount` / `incompleteDirPaths` / `depthCapped`，
+  MCP `bdp_dedup` 追加 `scanIncompleteDirCount` / `scanIncompleteDirs`；
+  organize CLI / MCP 追加 `scanIncompleteDirCount` / `scanIncompleteDirs`，
+  `index build` / `index prune` 追加 `incompleteDirPaths`；CLI 人类可读输出也会列出不完整原因。
+- **`bdp preview` 图片：真实 PNG / JPEG / GIF / BMP / WEBP 永远走不到图片分支**。
+  `detectFileType()` 对带魔数的真实图片返回 `png` / `jpg` / `webp` 等具体类型，
+  而 `preview()` 只判断 `type === "image"`（只有「无魔数、按扩展名判 binary」的图片才会返回它），
+  于是真实图片一律落到「暂不支持内容预览」且不解析尺寸。现在按图片类型集合分发，
+  `bdp preview` 返回 `width` / `height` / `format`。
+- **`lib/file-type.js`：WAV 被误判成 webp**。RIFF 魔数表里 `webp` 排在 `wav` 前面且两者
+  都只匹配前 4 字节 `RIFF` ⇒ 所有 RIFF 容器（WAV / AVI / 未知）都返回 `webp`，
+  `detectFileType` 里 `magic === "riff"` 分支永远不可达。现在按 offset 8 的 tag
+  区分 `WAVE` → `wav`、`WEBP` → `webp`，未知 RIFF 才走扩展名兜底（`wav`/`webp`/`avi`/binary）。
+- **`bdp ask` / `bdp_ask`：FTS 抛错走 LIKE 兜底时绕过 `dirPrefix` / `ext` 过滤**。
+  带 `-p /med` 或 `--ext txt` 的查询在 FTS 主路径失效时会搜出范围外文件（过滤参数被静默忽略）。
+  现在 LIKE 兜底与主路径使用同一套目录边界（`path = ? OR path LIKE ? ESCAPE '~'`）与扩展名条件。
+
+### ⚡ 性能
+
+- **`lib/index-store.js` `tokenize()`**：把逐字符构造 + 正则判定改为字符码区间判定
+  （CJK / 拉丁字母数字下划线），输出 token 逐字节一致（基准脚本先断言 old === new）。
+  Node 24.20.0 同进程交替 9 轮取中位数：拉丁文本 520K 字符 **25.0ms → 6.4ms（约 3.9×）**；
+  中英混合 500K 字符 **31.6ms → 11.0ms（约 2.7–2.9×）**；纯中文 420K 字符波动较大
+  （复核 0.9×–1.2×，最小值 44.8ms → 27.9ms），主要收益在含拉丁词/标点/短段的文本。
+
+### 🧪 测试
+
+- 新增 `test/preview.test.js`（2 条）；另在既有测试文件补 3 条回归（分页第 2 页 errno/抛异常各场景、RIFF 子类型、LIKE 兜底过滤含 `/medsub`、`/medical` 边界）；合计 5 条，修前 5 条全红、修后全绿。
+- 测试总数 851 → **856**（849 pass / 0 fail / 7 skipped）。
+- 升级提示（沿用 v1.16.0）：索引按 profile 隔离后，需要重新 `bdp index build` 建立各 profile 的独立索引。
+- `commands.md` 已同步新增字段；`baiduwangpan-skill.zip` 随之重建（**53,531 字节** / 8 个文件，逐文件与 `skills/baiduwangpan/` 一致）。
+
+-----
+
 ## v1.16.0 — 2026-12-05（审计返工：tail 0 行 / DoS 封顶显式化 / share cancel 契约 / 四项回归测试）
 
 > 主题：04a6a7f 在独立审计中被判不通过：tail -n 0 新回归、ZIP/PDF 封顶静默截断、
