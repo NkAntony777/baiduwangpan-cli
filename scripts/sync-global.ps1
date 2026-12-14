@@ -30,7 +30,8 @@
     只打印同步计划（不复制、不比对）—— 供审计/测试核对清单覆盖范围。
 
 .PARAMETER GlobalRoot
-    覆盖全局副本路径（默认 %APPDATA%\npm\node_modules\baiduwangpan-cli）。
+    覆盖全局副本路径（默认当前 npm 全局树 `npm root -g` 下的 baiduwangpan-cli；
+    取不到时回落到 %APPDATA%\npm\node_modules\baiduwangpan-cli）。
     供测试在仓内临时目录里演练（绝不会碰真实全局目录）。
 
 .EXAMPLE
@@ -59,10 +60,31 @@ try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catc
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 # ── 路径解析（不写死本机路径，便于公开仓与跨机使用）────────────────────
-#    源仓 = 本脚本所在目录的上一级；全局副本 = %APPDATA%\npm\node_modules\baiduwangpan-cli
+#    源仓 = 本脚本所在目录的上一级；
+#    全局副本 = 当前 npm 全局树（`npm root -g` → <root>\baiduwangpan-cli）中已安装的那一份；
+#    取不到再回落到历史默认 %APPDATA%\npm\node_modules\baiduwangpan-cli。
+#
+#    为什么不能只认 %APPDATA%：npm prefix 可能被改到别的盘（本机实测 D:\npm-global）。
+#    那时 %APPDATA% 下的旧目录还可能是指向源仓的 Junction（自检恒「一致」），
+#    真正的活动副本却是另一份停在旧版本的实体目录 —— 默认自检会给出假绿的「全部一致」。
 $SourceRoot = (Split-Path -Parent $PSScriptRoot)
 if (-not $GlobalRoot) {
-    $GlobalRoot = (Join-Path $env:APPDATA 'npm\node_modules\baiduwangpan-cli')
+    $npmRoot = $null
+    try {
+        $npmExe = if ($env:OS -eq 'Windows_NT') { 'npm.cmd' } else { 'npm' }
+        $npmOut = & $npmExe root -g 2>$null
+        if ($LASTEXITCODE -eq 0 -and $npmOut) {
+            $last = $npmOut | Select-Object -Last 1
+            if ($last) { $npmRoot = ([string]$last).Trim() }
+        }
+    } catch { $npmRoot = $null }
+    if ($npmRoot) {
+        $candidate = Join-Path $npmRoot 'baiduwangpan-cli'
+        if (Test-Path -LiteralPath $candidate) { $GlobalRoot = $candidate }
+    }
+    if (-not $GlobalRoot) {
+        $GlobalRoot = (Join-Path $env:APPDATA 'npm\node_modules\baiduwangpan-cli')
+    }
 }
 
 # ── 同步清单（**目录级规则**：新增文件自动纳入）────────────────────────

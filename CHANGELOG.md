@@ -4,6 +4,25 @@
 
 -----
 
+## Unreleased — 2026-12-15（维护补充：sync-global 默认目标跟随活动 npm 全局树）
+
+- **`scripts/sync-global.ps1` 默认目标改为 `npm root -g` 下的活动副本**：
+  此前写死 `%APPDATA%\npm\node_modules\baiduwangpan-cli`；当 npm prefix 改到别的盘（本机为
+  `D:\npm-global`）且 `%APPDATA%` 下旧目录是指向源仓的 Junction 时，默认 `-CheckOnly`
+  会对着 Junction 报「全部一致」（假绿），真正的活动副本仍停在旧版本（实测 1.16.0）。
+  现在默认先取 `npm root -g` 下已安装的 `baiduwangpan-cli`，取不到才回落历史默认；
+  `-GlobalRoot` 显式覆盖与逐文件同步/自检逻辑不变。已用新默认目标把 `D:\npm-global` 副本
+  同步到 1.16.1 并通过 `-CheckOnly`。
+  回归覆盖加在既有 `test/audit-batch2-d.test.js` 的 22-1 断言内（未新增用例）。
+
+### 🧪 测试与产物
+
+- 测试总数 856 → **856**（本次补充未新增用例）；沿用 v1.16.1 新增 `test/preview.test.js`（2 条）。
+- 升级提示（沿用 v1.16.0）：索引按 profile 隔离后，需要重新 `bdp index build` 建立各 profile 的独立索引。
+- `baiduwangpan-skill.zip` 未改动（**53,531 字节** / 8 个文件）。
+
+-----
+
 ## v1.16.1 — 2026-12-15（维护：分页中断 / 预览分发 / RIFF 识别 / LIKE 兜底过滤 + tokenizer 优化）
 
 > 主题：一轮维护修掉 4 处可复现缺陷（均为「失败/类型被静默处理成另一件事」），

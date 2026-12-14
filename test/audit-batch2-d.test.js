@@ -346,11 +346,11 @@ test("21-11 两个脚本用同一套占位符判定口径，且不再拿脱敏 p
 
 // ── 第 22 条：scripts/sync-global.ps1 ──────────────────────────────
 
-function runSync(args) {
+function runSync(args, envExtra) {
   const r = spawnSync(
     "pwsh",
     ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SYNC_PS1].concat(args),
-    { encoding: "utf-8", env: process.env, timeout: 180000 }
+    { encoding: "utf-8", env: Object.assign({}, process.env, envExtra || {}), timeout: 180000 }
   );
   return { status: r.status, out: stripAnsi(r.stdout), err: stripAnsi(r.stderr) };
 }
@@ -377,6 +377,19 @@ test("22-1 同步清单覆盖 bin/ 与 lib/ 下的全部文件", { skip: !HAS_PW
   for (const rel of expected) {
     assert.ok(plan.indexOf(rel) >= 0, "同步清单漏了 " + rel);
   }
+
+  // 默认目标必须跟随 npm root -g（活动 npm 全局树），不能写死 %APPDATA%：
+  // npm prefix 改到别的盘时，%APPDATA% 下可能只是指向源仓的旧 Junction（自检假绿），
+  // 真正的活动副本却停在旧版本。
+  const prefix = path.join(makeTempDir("bdp-audit-cfg-"), "prefix");
+  const pkgDir = path.join(prefix, "node_modules", "baiduwangpan-cli");
+  fs.mkdirSync(pkgDir, { recursive: true });
+  const rDefault = runSync(["-PlanOnly"], { npm_config_prefix: prefix });
+  assert.equal(rDefault.status, 0, "默认解析应当成功退出：\n" + rDefault.out + rDefault.err);
+  assert.ok(
+    rDefault.out.indexOf(pkgDir) >= 0,
+    "未指定 -GlobalRoot 时应优先解析 npm root -g 下的活动副本（" + pkgDir + "）：\n" + rDefault.out
+  );
 });
 
 test("22-2 同步清单包含 postinstall.js / package.json / README 与 skills 下的文件", { skip: !HAS_PWSH && "没装 pwsh" }, () => {
