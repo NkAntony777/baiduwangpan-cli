@@ -236,7 +236,7 @@ bdp index build [path]          建立本地全文索引 [--include a,b] [--no-e
 bdp index status                查看索引状态 (索引在 ~/.bdp/index/)
                               ⚠️ v1.15.0 起索引按 profile 隔离 —— 升级后需重新 bdp index build
 bdp ask <查询>                  检索网盘正文 [--limit N] [-p dir] [--ext ext]
-bdp get <path> [-o dir]          下载文件 (直链分块, size 校验, 断点续传)
+bdp get <path> [-o dir]          下载文件 (直链分块, size 校验, 断点续传；不改动已有的不同文件)
                                   [--resume] [--force] [--progress] [--no-verify-size] [--dry-run]
                                   <gid>:<fs_id> 形式自动走群文件直下
 bdp put <local> <remote>         上传文件 [--dry-run]
@@ -330,8 +330,8 @@ bdp shared get '/<share>123-456/note.txt' -o ./downloads
 -i                               忽略大小写 (grep)
 -N                               显示行号 (cat/grep)
 -o <dir>                         输出目录 (get)
---resume                         断点续传 (get；存在部分文件时自动续传)
---force                          覆盖重下 (get；先删除旧文件)
+--resume                         接着已有的目标文件续传 (get；先核对内容。bdp 自己的分片自动续传，无需此参数)
+--force                          覆盖重下 (get；新文件完整后才替换旧文件)
 --progress                       显示实时进度 + 速度 (get，stderr)
 --no-verify-size                 关闭下载后 size 校验 (get；默认开启)
 --regex / --glob                 搜索模式: 正则 / 通配符 (search)
@@ -390,7 +390,7 @@ bdp shared get '/<share>123-456/note.txt' -o ./downloads
 ```
 bdp get /文档/大文件.zip                 # 下载到当前目录，自动 size 校验
 bdp get /文档/大文件.zip -o ./dl         # 下载到指定目录 (自动创建)
-bdp get /文档/大文件.zip --resume        # 断点续传（存在部分文件时自动续传，无需该参数）
+bdp get /文档/大文件.zip --resume        # 接着旧版 bdp 留下的半截目标文件续传（先核对内容）
 bdp get /文档/大文件.zip --force         # 已有文件时覆盖重下
 bdp get /文档/大文件.zip --progress      # 实时进度 + 速度 (stderr)
 bdp get /文档/大文件.zip --json          # JSON 元信息: {path, localPath, size, md5, remoteMd5,
@@ -398,8 +398,10 @@ bdp get /文档/大文件.zip --json          # JSON 元信息: {path, localPath
                                          #   skipped, resumed, avgSpeedBps}
 ```
 
-- **size 校验**（默认开启，`--no-verify-size` 可关）：下载后比对远端/本地字节数，0 字节或大小不符即报错并**保留文件供排查**
+- **size 校验**（默认开启，`--no-verify-size` 可关）：下载后比对远端/本地字节数，0 字节或大小不符即报错并**保留分片**，目标文件不动
 - **断点续传**：curl 有界 Range 分块下载（4MB/块，实测部分 CDN 节点只接受 ≤5MB 的有界 Range，无界请求会 403），每块失败自动**换新 dlink 重试**；中断后重跑同一命令即从断点继续
+- **未完成的内容写在分片文件里**：同目录的 `.bdp-part-<指纹>`，指纹绑定远端路径、大小与远端 md5，完整后才换名到目标。自动续传**只认这种分片**；放弃的下载可以直接删掉它
+- **已有的目标文件不会被自动改动**：大小与远端一致 ⇒ 跳过；不一致 ⇒ 报错（`--dry-run` 显示 `action:"conflict"`）。`--resume` 先把已有内容的最后 ≤4MB 与远端比对，一致才接着下，不一致则拒绝；`--force` 重下，旧文件保留到新文件完整为止
 - **并发分块**：大文件（>32MB）默认 3 路并发分块（`--concurrency 1` 可回串行）。实测百度对非 SVIP 是**账号级限速**，并发无法突破总量限速，但多 CDN 节点并行能提升稳定性（坏节点/单连接抖动不影响整体）
 - **md5 软校验**：百度 `/api/list` 返回的 md5 是**混淆键**（含 `o`/`t` 等非 hex 字符，非内容哈希），无法作为完整性依据；CLI 计算本地 md5 供流水线比对，`md5Obfuscated:true` 标注远端不可信
 - **默认保存位置**：`-o` 指定目录，否则当前目录（与 `gdownload` 一致）
@@ -745,11 +747,13 @@ BDP_PCS_SHA256_BAIDUPCS_GO_V4_0_2_WINDOWS_X64_ZIP=<64位hex> npm install   # 平
 | 操作 | 护栏 | 为什么 |
 |:--|:--|:--|
 | `bdp rm /` | **拒绝删网盘根目录** | 删根不是「删一个目录」—— 它让整个网盘在当前账号视图里空掉，且无法撤销 |
-| `bdp put <本地文件>` | **拒绝上传凭证/身份类文件**（`config.json`、`.env`、`.npmrc`、`id_rsa`、`.git-credentials` …） | 上传 = 复制到**可被分享**的网盘，等于凭证外泄 |
-| `bdp get -o <本地路径>` | **拒绝写入凭证/身份类路径**；落点文件名是凭证类（如远端叫 `config.json`）也拒绝 | 下载会覆盖它 ⇒ 凭证被网盘内容替换（目录不敏感、落点敏感的情况同样拦） |
-| MCP `bdp_remove` / `bdp_put` / `bdp_get` | **与 CLI 同一套护栏**：拒绝删网盘根、拒绝上传凭证类本地文件、拒绝把 `outDir` 指向凭证目录 | 拒绝是结构化的 `code:-32002` `BDP_GUARD_DENIED`（`severity:"user-error"`，带 `reason`：`root-path` / `sensitive-local-upload` / `sensitive-local-write`）—— 是策略拒绝，不要原样重试 |
+| `bdp put` / `bdp shared put` | **拒绝上传凭证/身份类文件与目录**：按文件名（`config.json`、`.env`、`.npmrc`、`id_rsa`、`.git-credentials`、`pcs_config.json` …）和按位置（`~/.bdp` 的凭证、引擎默认配置目录、`.ssh`、`.gnupg`、云/gh 凭证、浏览器数据、`~/.bashrc` 等 shell 启动文件）；符号链接按真实位置判。上传目录时递归检查，含任意一项就整体拒绝（目录里的普通 `config.json` 放行，除非含 BDUSS/STOKEN） | 上传 = 复制到**可被分享**的网盘，等于凭证外泄 |
+| `bdp get` / `gdownload` / `shared get` | **拒绝写入凭证/身份类路径、shell 启动文件、自启动目录与系统配置目录**；判最终落点并解析符号链接。目录下载另外要求落点不是这些位置的上级（如把远端 `.config` 下到 `~`） | 远端文件名由别人决定：覆盖凭证，或新建 `authorized_keys`、`.bashrc` 就能接管本机 |
+| MCP `bdp_remove` / `bdp_put` / `bdp_get` / `bdp_gdownload` | **与 CLI 同一套护栏**：拒绝删网盘根、拒绝上传凭证类本地文件、拒绝把 `outDir` 指向凭证目录 | 拒绝是结构化的 `code:-32002` `BDP_GUARD_DENIED`（`severity:"user-error"`，带 `reason`：`root-path` / `sensitive-local-upload` / `sensitive-local-write`）—— 是策略拒绝，不要原样重试 |
 | MCP `bdp_move` | 必须传 `confirm=true`（布尔） | 移动会让源路径消失（不等同拷贝） |
 | 用户正则（`--regex` / regex 模式） | 拦「嵌套量词」正则（`(.+)+` / `(a*)*`）与超长正则 | 灾难性回溯（ReDoS）匹配失败时耗时指数级，能把进程卡死 |
+
+护栏按名字和位置判断，**不检查普通文件的内容**：复制到别处并改了名的密钥、凭证的硬链接拦不住。
 
 护栏的判定口径集中在 `lib/guard.js`（CLI 与 MCP 共用同一份），不散落在各命令里；护栏拒绝在 CLI 侧是 `ok:false` + `reason` + 退出码 1，在 MCP 侧是 `-32002`（`bdp error -32002` 可查）。
 

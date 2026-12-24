@@ -174,7 +174,7 @@ test("download: curl 分块下载 + size/md5 校验通过", async () => {
   assert.equal(curlCalls[0][curlCalls[0].indexOf("-r") + 1], "0-999");
 });
 
-test("download: 分块全部失败（CDN 拒绝/过期）→ 报错并保留文件", async () => {
+test("download: 分块全部失败（CDN 拒绝/过期）→ 报错且不产生目标文件", async () => {
   mockWebJsonImpl = async () => defaultWebMeta(1000, null);
   // 始终返回 403 错误页（118 字节，模拟 bjdd-ct11 反盗链）
   curlResponder = () => ({ code: "403", data: Buffer.from('{"error_code":31326,"error_msg":"user is not authorized, hitcode:104"}') });
@@ -186,7 +186,7 @@ test("download: 分块全部失败（CDN 拒绝/过期）→ 报错并保留文�
     pan.download("/docs/报告.pdf", outDir),
     /下载中断于 0\/1000 字节: dlink 过期或网络中断或 CDN 拒绝/
   );
-  assert.equal(fs.existsSync(target), true, "失败后文件应保留供排查");
+  assert.equal(fs.existsSync(target), false, "没下完就不该出现目标文件");
   assert.ok(curlCalls.length >= 4, "应重试多次（每块换新 dlink）: " + curlCalls.length);
 });
 
@@ -206,46 +206,149 @@ test("download: 分块返回长度不符 → 视为失败并重试换 dlink", as
   assert.ok(curlCalls.length >= 2, "首次长度不符后应重试");
 });
 
-test("download: --resume 断点续传 → 从已有字节数继续分块，最终完整", async () => {
-  const content = Buffer.alloc(1000, 9);
-  const remoteMd5 = md5(content);
-  mockWebJsonImpl = async () => defaultWebMeta(1000, remoteMd5);
-  curlCalls = [];
-  curlResponder = (s, e) => ({ code: "206", data: content.slice(s, e + 1) });
+// 分片文件（未完成的下载）在目标同目录，名字以 .bdp-part- 开头
+function partFiles(dir) {
+  return fs.readdirSync(dir).filter((n) => n.startsWith(".bdp-part-"));
+}
 
+/** 让下载在第一块（4MB）之后中断，留下 bdp 自己的分片。 */
+async function interruptedDownload(outDir, content) {
+  mockWebJsonImpl = async () => defaultWebMeta(content.length, md5(content));
+  curlResponder = (s, e) => s === 0 ? { code: "206", data: content.slice(s, e + 1) } : { code: "403", data: Buffer.from("err") };
+  await assert.rejects(pan.download("/docs/报告.pdf", outDir), /下载中断于 4194304/);
+  curlResponder = (s, e) => ({ code: "206", data: content.slice(s, e + 1) });
+  curlCalls = [];
+}
+const FIVE_MB = Buffer.alloc(5 * 1024 * 1024, "0123456789abcdef-");
+
+test("download: 中断后重跑同一命令 → 从自己的分片自动续传", async () => {
+  const outDir = tmpDir();
+  await interruptedDownload(outDir, FIVE_MB);
+  assert.equal(fs.existsSync(path.join(outDir, "报告.pdf")), false);
+  assert.equal(partFiles(outDir).length, 1, "应保留一个分片");
+
+  const plan = await pan.download("/docs/报告.pdf", outDir, { dryRun: true });
+  assert.equal(plan.action, "resume");
+  assert.equal(plan.partialSize, 4194304);
+
+  const info = await pan.download("/docs/报告.pdf", outDir);
+  assert.equal(info.resumed, true);
+  assert.equal(info.md5Match, true);
+  assert.equal(curlCalls[0][curlCalls[0].indexOf("-r") + 1], "4194304-5242879");
+  assert.ok(fs.readFileSync(info.localPath).equals(FIVE_MB));
+  assert.deepEqual(partFiles(outDir), [], "完成后不留分片");
+});
+
+test("download: 远端内容变了（大小相同、md5 不同）→ 不续旧分片，从头下载", async () => {
+  const outDir = tmpDir();
+  await interruptedDownload(outDir, FIVE_MB);
+  const changed = Buffer.alloc(FIVE_MB.length, 1);
+  mockWebJsonImpl = async () => defaultWebMeta(changed.length, md5(changed));
+  curlResponder = (s, e) => ({ code: "206", data: changed.slice(s, e + 1) });
+  const info = await pan.download("/docs/报告.pdf", outDir);
+  assert.equal(info.resumed, false);
+  assert.ok(fs.readFileSync(info.localPath).equals(changed));
+});
+
+test("download: 已有更小的同名文件 → 拒绝且内容不变（此前会把远端内容接在后面）", async () => {
+  mockWebJsonImpl = async () => defaultWebMeta(1000, null);
+  curlResponder = okResponder();
+  curlCalls = [];
   const outDir = tmpDir();
   const target = path.join(outDir, "报告.pdf");
-  fs.writeFileSync(target, content.slice(0, 400)); // 已有 400 字节部分文件
+  fs.writeFileSync(target, "user data\n");
+  await assert.rejects(pan.download("/docs/报告.pdf", outDir), /目标文件已存在/);
+  assert.equal(fs.readFileSync(target, "utf-8"), "user data\n");
+  assert.equal(curlCalls.length, 0);
+  assert.equal((await pan.download("/docs/报告.pdf", outDir, { dryRun: true })).action, "conflict");
+});
+
+test("download: --resume 遇到内容不同的已有文件 → 拒绝且内容不变", async () => {
+  mockWebJsonImpl = async () => defaultWebMeta(1000, null);
+  curlResponder = okResponder();
+  const outDir = tmpDir();
+  const target = path.join(outDir, "报告.pdf");
+  fs.writeFileSync(target, "user data\n");
+  await assert.rejects(pan.download("/docs/报告.pdf", outDir, { resume: true }), /内容与远端不一致/);
+  assert.equal(fs.readFileSync(target, "utf-8"), "user data\n");
+  assert.deepEqual(partFiles(outDir), []);
+});
+
+test("download: --resume 遇到真正的半截文件 → 核对前缀后续传，最终完整", async () => {
+  const content = Buffer.alloc(1000, 9);
+  mockWebJsonImpl = async () => defaultWebMeta(1000, md5(content));
+  curlCalls = [];
+  curlResponder = (s, e) => ({ code: "206", data: content.slice(s, e + 1) });
+  const outDir = tmpDir();
+  fs.writeFileSync(path.join(outDir, "报告.pdf"), content.slice(0, 400));
 
   const info = await pan.download("/docs/报告.pdf", outDir, { resume: true });
   assert.equal(info.resumed, true);
   assert.equal(info.size, 1000);
   assert.equal(info.md5Match, true);
-  // 续传应从 400 开始请求
-  assert.equal(curlCalls[0][curlCalls[0].indexOf("-r") + 1], "400-999");
+  const ranges = curlCalls.map((a) => a[a.indexOf("-r") + 1]);
+  assert.deepEqual(ranges, ["0-399", "400-999"], "先核对已有内容，再续传");
 });
 
-test("download: 部分文件存在且未传 --resume → 自动续传", async () => {
-  const content = Buffer.alloc(1000, 5);
-  mockWebJsonImpl = async () => defaultWebMeta(1000, md5(content));
-  curlCalls = [];
-  curlResponder = (s, e) => ({ code: "206", data: content.slice(s, e + 1) });
-
+test("download: 目标在下载期间被创建 → 不覆盖它", async () => {
+  mockWebJsonImpl = async () => defaultWebMeta(1000, null);
   const outDir = tmpDir();
   const target = path.join(outDir, "报告.pdf");
-  fs.writeFileSync(target, content.slice(0, 300));
+  curlResponder = (s, e) => {
+    fs.writeFileSync(target, "created meanwhile");
+    return { code: "206", data: Buffer.alloc(e - s + 1, 7) };
+  };
+  await assert.rejects(pan.download("/docs/报告.pdf", outDir), /目标文件已存在/);
+  assert.equal(fs.readFileSync(target, "utf-8"), "created meanwhile");
+});
 
-  // 拦截 stderr 提示
-  const origErr = process.stderr.write;
-  let stderr = "";
-  process.stderr.write = (c) => { stderr += c; return true; };
-  const info = await pan.download("/docs/报告.pdf", outDir);
-  process.stderr.write = origErr;
+test("download: 下载到主目录时，启动文件与会铺进配置目录的远端目录被拒绝", async () => {
+  const home = tmpDir();
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = process.env.USERPROFILE = home;
+  curlResponder = okResponder();
+  curlCalls = [];
+  try {
+    mockWebJsonImpl = async () => ({ errno: 0, list: [{ server_filename: ".bashrc", size: 1000, isdir: 0 }] });
+    await assert.rejects(pan.download("/x/.bashrc", home), { reason: "sensitive-local-write" });
+    for (const name of [".config", ".ssh", "*"]) {
+      mockWebJsonImpl = async () => ({ errno: 0, list: [{ server_filename: name, size: 0, isdir: 1 }] });
+      await assert.rejects(pan.download("/x/" + name, home), { reason: "sensitive-local-write" }, name);
+    }
+    mockWebJsonImpl = async () => ({ errno: 0, list: [{ server_filename: "照片", size: 0, isdir: 1 }] });
+    assert.equal((await pan.download("/x/照片", home)).engine, "pcs", "普通目录仍可下载到主目录");
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+  assert.equal(curlCalls.length, 0);
+  assert.deepEqual(fs.readdirSync(home), []);
+});
 
-  assert.equal(info.resumed, true);
-  assert.equal(info.size, 1000);
-  assert.match(stderr, /\[auto-resume\]/);
-  assert.equal(curlCalls[0][curlCalls[0].indexOf("-r") + 1], "300-999");
+test("download: --force 失败时旧文件保留", async () => {
+  mockWebJsonImpl = async () => defaultWebMeta(1000, null);
+  curlResponder = () => ({ code: "403", data: Buffer.from("err") });
+  const outDir = tmpDir();
+  const target = path.join(outDir, "报告.pdf");
+  fs.writeFileSync(target, "old");
+  await assert.rejects(pan.download("/docs/报告.pdf", outDir, { force: true }), /下载中断/);
+  assert.equal(fs.readFileSync(target, "utf-8"), "old");
+});
+
+test("download: 目标是符号链接 → 默认拒绝，--force 换掉链接而不写进它指向的文件", { skip: process.platform === "win32" }, async () => {
+  mockWebJsonImpl = async () => defaultWebMeta(1000, null);
+  curlResponder = okResponder();
+  const outDir = tmpDir();
+  const victim = path.join(outDir, "victim.txt");
+  const target = path.join(outDir, "报告.pdf");
+  fs.writeFileSync(victim, "keep");
+  fs.symlinkSync(victim, target);
+  await assert.rejects(pan.download("/docs/报告.pdf", outDir), /目标文件已存在/);
+  await assert.rejects(pan.download("/docs/报告.pdf", outDir, { resume: true }), /目标文件已存在/);
+  await pan.download("/docs/报告.pdf", outDir, { force: true });
+  assert.equal(fs.readFileSync(victim, "utf-8"), "keep");
+  assert.equal(fs.lstatSync(target).isSymbolicLink(), false);
 });
 
 test("download: 已存在同大小文件 → 跳过且 md5 复核通过，不调 curl", async () => {

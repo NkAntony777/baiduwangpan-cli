@@ -109,6 +109,7 @@ const PRELOAD_SRC = [
   'const fakeGuard = {',
   '  assertSafeLocalUpload: function () {},',
   '  assertSafeLocalWrite: function () {},',
+  '  assertSafeLocalTreeWrite: function () {},',
   '  assertNotRootRemotePath: function () {},',
   '  classifyLocalPath: function () { return { sensitive: false, reason: "" }; },',
   '  hasNestedQuantifier: function () { return false; },',

@@ -338,8 +338,8 @@ bdp serve --json                                       # 只查看 MCP 模式信
 > - `bdp_organize` 至少要给一个维度：`byType` / `byYear` / `bySource`。
 
 > **安全护栏拒绝是 `-32002`（`BDP_GUARD_DENIED`，user-error，不要原样重试）**，发生在进入引擎之前：
-> `bdp_remove {path:"/"}`（`reason:"root-path"`）、`bdp_put` 上传凭证类本地文件（`sensitive-local-upload`）、
-> `bdp_get` 的 `outDir` 指向凭证目录（`sensitive-local-write`）。CLI 与 MCP 共用 `lib/guard.js`。
+> `bdp_remove {path:"/"}`（`reason:"root-path"`）、`bdp_put` 上传凭证类本地文件或含有它们的目录（`sensitive-local-upload`）、
+> `bdp_get` / `bdp_gdownload` 的落点是凭证、shell 启动文件或自启动目录（`sensitive-local-write`）。CLI 与 MCP 共用 `lib/guard.js`。
 
 **HTTP 端点**：
 
@@ -511,7 +511,10 @@ bdp get /文档/file.zip --progress   # 实时进度 + 速度
 bdp get /文档/file.zip --json       # JSON 元信息 {size, md5, verified, resumed, avgSpeedBps, ...}
 ```
 
-- **下载可靠性**：直链分块下载（4MB/块），下载后自动 **size 校验**（0 字节 / 大小不符即报错并保留文件供排查）；断点续传（存在部分文件时自动继续，中断后重跑同一命令即可，每块失败自动换新 dlink 重试）
+- **下载可靠性**：直链分块下载（4MB/块），下载后自动 **size 校验**（0 字节 / 大小不符即报错并保留分片）；每块失败自动换新 dlink 重试
+- **断点续传**：未完成的内容在同目录的 `.bdp-part-<指纹>` 分片里，完整后才换名到目标；中断后重跑同一命令自动续传
+- **目标文件已存在**：大小一致 ⇒ 跳过；不一致 ⇒ **报错且不改动它**（`--dry-run` 的 `action` 为 `conflict`）。
+  `--resume` 先核对已有内容确是远端文件的前缀再接着下；`--force` 重下，新文件完整后才替换旧文件
 - **md5**：百度 API 返回的 md5 为混淆键（非内容哈希），CLI 计算本地 md5 供比对，`md5Obfuscated:true` 表示远端不可信
 - 默认保存到当前目录；`-o` 为目录（自动创建）
 - 目录下载/获取 dlink 失败时回退 BaiduPCS-Go 引擎（无校验/续传）
@@ -537,6 +540,8 @@ bdp put ./x.pdf /文档/ --dry-run   # 模拟
   引擎 stdout 里那行「保存到网盘路径: …」实测会**漏掉一层目录**
   （提示 `/中医/a.txt`，实际落在 `/中医/子目录/a.txt`）⇒ bdp 已把它改写成真实路径，
   照提示去 `bdp get` 不会扑空。
+- 凭证类文件、凭证目录（`~/.ssh`、`~/.bdp` 的配置、引擎配置目录等）、shell 启动文件，以及**包含它们的目录**都拒绝上传（`reason:"sensitive-local-upload"`）。
+  不要绕过：换成只含目标文件的目录再传。
 - 同名文件：引擎默认**跳过不覆盖** ⇒ 报 `ok:false`（`reason:"skipped-existing"`），
   需要覆盖请先 `bdp rm` 远端同名文件。
 

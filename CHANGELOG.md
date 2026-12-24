@@ -4,7 +4,29 @@
 
 -----
 
-## Unreleased — 2026-12-15（维护补充：sync-global 默认目标跟随活动 npm 全局树）
+## Unreleased — 2026-12-24（安全：本地路径护栏与下载落盘）
+
+### 🔒 安全修复
+
+- **上传护栏可被绕过，登录凭证与 SSH 密钥可能被传上网盘**。此前只按少数文件名和 bdp 的两个子目录判断，
+  `~/.bdp` 整个目录、引擎默认配置目录、`~/.ssh`、`~/.bashrc`、`~/.config/gh`，以及指向 `config.json` 的符号链接都会放行，
+  而引擎会递归上传目录并跟随链接。现在按真实路径判断，补上各平台的凭证位置，并递归检查待上传目录，含有凭证就整体拒绝。
+  目录里的普通 `config.json` 不受影响（含 BDUSS/STOKEN 的除外）。
+- **`bdp get` 会往已有的本地文件后面追加远端内容**。此前目标文件「存在且更小」就被当成半截下载自动续传，
+  从不核对内容，远端放一个同名文件即可改写本地文件。现在先写 `.bdp-part-<指纹>` 分片，完整后才换名到目标。
+- **`bdp shared put` / `shared get`、群文件下载（`gdownload` / `bdp_gdownload`）此前没有接护栏**，现已接入同一套。
+- **下载护栏新增 shell 启动文件、自启动目录与系统配置目录**；目录下载的落点不能是受保护位置的上级
+  （此前把远端目录 `.config` 下载到主目录可以写进 `~/.config/autostart`）。
+
+### ⚠️ 行为变化
+
+- 目标文件已存在且大小与远端不同：此前更小的会自动续传，现在**报错且不改动它**（`--dry-run` 的 `action` 为 `conflict`，并新增 `partialSize`）。
+- `--resume`：用于接着已有的目标文件（例如旧版 bdp 留下的半截文件）续传，会先核对已有内容，不一致则拒绝。
+  bdp 自己的分片自动续传，不需要这个参数。
+- `--force`：旧文件保留到新文件下载完整为止（此前先删除）。
+- 下载失败后不再留下不完整的目标文件，只留分片。
+
+### 维护补充：sync-global 默认目标跟随活动 npm 全局树
 
 - **`scripts/sync-global.ps1` 默认目标改为 `npm root -g` 下的活动副本**：
   此前写死 `%APPDATA%\npm\node_modules\baiduwangpan-cli`；当 npm prefix 改到别的盘（本机为
@@ -17,9 +39,9 @@
 
 ### 🧪 测试与产物
 
-- 测试总数 856 → **856**（本次补充未新增用例）；沿用 v1.16.1 新增 `test/preview.test.js`（2 条）。
+- 测试总数 856 → **872**：新增 `test/local-guard.test.js`（9 条），`test/pan.test.js` 净增 7 条落盘用例；其中 3 条符号链接用例在 Windows 上跳过。
 - 升级提示（沿用 v1.16.0）：索引按 profile 隔离后，需要重新 `bdp index build` 建立各 profile 的独立索引。
-- `baiduwangpan-skill.zip` 未改动（**53,531 字节** / 8 个文件）。
+- `baiduwangpan-skill.zip` 随 Skill 文档更新重新构建（**53,823 字节** / 8 个文件）。
 
 -----
 
