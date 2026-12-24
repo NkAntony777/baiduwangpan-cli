@@ -664,3 +664,64 @@ test("gsearch --exact treats space inside keyword literally", async () => {
   const exact = await group.searchFiles("gid", "玄空 飞星", { exact: true });
   assert.deepEqual(exact.results.map((r) => r.name), ["/玄空 飞星"]);
 });
+
+test("getShareDlink retries transient sharedownload errno=-20", async () => {
+  let calls = 0;
+  mockHttp.webJson = async (url) => {
+    assert.match(url, /\/api\/sharedownload/);
+    calls += 1;
+    if (calls === 1) return { errno: -20, show_msg: "验证码输入错误，请重试" };
+    return {
+      errno: 0,
+      list: [{
+        dlink: "https://example.invalid/download",
+        server_filename: "book.zip",
+        size: "1024",
+        isdir: "0",
+        fs_id: "123",
+        md5: "abc",
+      }],
+    };
+  };
+  const result = await group.getShareDlink("gid", "123", { fromUk: "1", msgId: "m1" });
+  assert.equal(calls, 2);
+  assert.equal(result.dlink, "https://example.invalid/download");
+  assert.equal(result.size, 1024);
+  assert.equal(result.fromUk, "1");
+  assert.equal(result.msgId, "m1");
+});
+
+test("getShareDlink stops retrying and reports server show_msg", async () => {
+  let calls = 0;
+  mockHttp.webJson = async (url) => {
+    assert.match(url, /\/api\/sharedownload/);
+    calls += 1;
+    return { errno: -20, show_msg: "验证码输入错误，请重试\u001b[31m" };
+  };
+  await assert.rejects(
+    group.getShareDlink("gid", "123", { fromUk: "1", msgId: "m1" }),
+    (err) => {
+      assert.match(err.message, /errno=-20/);
+      assert.match(err.message, /验证码输入错误，请重试/);
+      assert.match(err.message, /已尝试 3 次/);
+      assert.doesNotMatch(err.message, /不属于群|分享已失效/);
+      assert.doesNotMatch(err.message, /\u001b/);
+      return true;
+    }
+  );
+  assert.equal(calls, 3);
+});
+
+test("getShareZipDlink retries transient sharedownload errno=-20", async () => {
+  let calls = 0;
+  mockHttp.webJson = async (url) => {
+    assert.match(url, /\/api\/sharedownload/);
+    calls += 1;
+    if (calls === 1) return { errno: -20, show_msg: "验证码输入错误，请重试" };
+    return { errno: 0, dlink: "https://example.invalid/batch.zip" };
+  };
+  const result = await group.getShareZipDlink("gid", ["1", "2"], { fromUk: "1", msgId: "m1" });
+  assert.equal(calls, 2);
+  assert.equal(result.dlink, "https://example.invalid/batch.zip");
+  assert.equal(result.count, 2);
+});
