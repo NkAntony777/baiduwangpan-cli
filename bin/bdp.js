@@ -1401,7 +1401,7 @@ cmds.get = async (args, json) => {
   }
 
   if (info.dryRun) {
-    const verb = info.action === "skip" ? "跳过（已存在且大小一致）" : info.action === "resume" ? "续传" : "下载";
+    const verb = info.action === "skip" ? "跳过（已存在且大小一致）" : info.action === "resume" ? "续传" : info.action === "conflict" ? "将拒绝（目标已存在且大小不同，--force 才覆盖）" : "下载";
     // 与 JSON 分支同口径（信封统一脱敏）：文本分支不得打印未脱敏的本机路径
     console.log(`[dry-run] ${verb}: ${sanitizeControl(info.path)} (${info.size != null ? formatSize(info.size) : "大小未知"}) → ${redactLocalPaths(info.localPath)}`);
     return;
@@ -2737,8 +2737,8 @@ const COMMANDS = {
     note: "路径为 <gid>:<fs_id> 时自动走群文件直下（免转存）",
     options: [
       "-o <dir>         输出目录（默认 <数据目录>/downloads）",
-      "--resume         断点续传（存在部分文件时自动）",
-      "--force          覆盖重下",
+      "--resume         接着已有的目标文件续传（先核对内容；bdp 自己的分片无需此参数）",
+      "--force          覆盖重下（新文件完整后才替换旧文件）",
       "--progress       实时进度 + 速度",
       "--no-verify-size 关闭下载后 size 校验",
       "--dry-run        模拟，不落盘",

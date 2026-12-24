@@ -223,8 +223,8 @@ bdp serve --json       # 查看 MCP 模式信息（不启动；信封标 started
 # ⚠️ --mcp 不能与 --json 同用（stdout 是 JSON-RPC 通道）⇒ 报错退出 1，不会静默空转
 ```
 
-MCP 侧接了与 CLI **同一套安全护栏**（`bdp_remove` 删网盘根 / `bdp_put` 上传凭证类文件 / `bdp_get` 把 `outDir`
-指向凭证目录）：拒绝时 `isError:true`，错误体 `code:-32002` `BDP_GUARD_DENIED`、`severity:"user-error"`、
+MCP 侧接了与 CLI **同一套安全护栏**（`bdp_remove` 删网盘根 / `bdp_put` 上传凭证类文件或含有它们的目录 / `bdp_get`、`bdp_gdownload`
+写到凭证、启动文件或自启动目录）：拒绝时 `isError:true`，错误体 `code:-32002` `BDP_GUARD_DENIED`、`severity:"user-error"`、
 `reason`（`root-path` / `sensitive-local-upload` / `sensitive-local-write`）—— 策略拒绝，不要原样重试。
 
 暴露 23 个工具：`bdp_ls` / `bdp_search` / `bdp_read` / `bdp_preview` / `bdp_dedup` / `bdp_organize` /
