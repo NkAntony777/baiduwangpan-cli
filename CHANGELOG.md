@@ -6,6 +6,11 @@
 
 ## Unreleased — 2026-12-15（维护补充：sync-global 默认目标跟随活动 npm 全局树）
 
+- **`bdp gdownload` 单文件与 zip 打包下载：sharedownload 瞬时 `errno=-20` 自动重试**
+  （`show_msg=验证码输入错误，请重试`，与 msg_id 归属/分享失效无关）。此前非 0 `errno`
+  一律直接失败：单文件下载会把任意错误硬编码解释为「msg_id 不属于群/分享已失效」，zip
+  打包只标注「zip 批量打包」。现在单文件与 zip 均最多短延迟尝试 3 次；最终失败保留净化、
+  截断并折叠换行的 `show_msg`，不再误报 msg_id 归属，并保留 `.errno` 供调用方分类。
 - **`scripts/sync-global.ps1` 默认目标改为 `npm root -g` 下的活动副本**：
   此前写死 `%APPDATA%\npm\node_modules\baiduwangpan-cli`；当 npm prefix 改到别的盘（本机为
   `D:\npm-global`）且 `%APPDATA%` 下旧目录是指向源仓的 Junction 时，默认 `-CheckOnly`
@@ -17,7 +22,8 @@
 
 ### 🧪 测试与产物
 
-- 测试总数 856 → **856**（本次补充未新增用例）；沿用 v1.16.1 新增 `test/preview.test.js`（2 条）。
+- 测试总数 856 → **860**（新增 4 条 sharedownload 重试/错误消息/非 `-20` 快速失败回归）；
+  沿用 v1.16.1 新增 `test/preview.test.js`（2 条）。
 - 升级提示（沿用 v1.16.0）：索引按 profile 隔离后，需要重新 `bdp index build` 建立各 profile 的独立索引。
 - `baiduwangpan-skill.zip` 未改动（**53,531 字节** / 8 个文件）。
 
