@@ -7,6 +7,7 @@ const { makeTempDir } = require("./tmp-helper");
 // 缓存写入隔离到临时目录，避免污染真实 ~/.bdp/cache
 const TMP_CACHE = makeTempDir("bdp-cache-test-", { scope: "file" });
 process.env.BDP_CACHE_DIR = TMP_CACHE;
+process.env.BDP_CONFIG_DIR = TMP_CACHE;
 
 // Mock http 模块（替换 require.cache）
 const httpPath = require.resolve("../lib/http");
@@ -696,7 +697,7 @@ test("getShareDlink stops retrying and reports server show_msg", async () => {
   mockHttp.webJson = async (url) => {
     assert.match(url, /\/api\/sharedownload/);
     calls += 1;
-    return { errno: -20, show_msg: "验证码输入错误，请重试\u001b[31m" };
+    return { errno: -20, show_msg: "验证码输入错误，请重试\u001b[31m\n第二行" };
   };
   await assert.rejects(
     group.getShareDlink("gid", "123", { fromUk: "1", msgId: "m1" }),
@@ -706,10 +707,31 @@ test("getShareDlink stops retrying and reports server show_msg", async () => {
       assert.match(err.message, /已尝试 3 次/);
       assert.doesNotMatch(err.message, /不属于群|分享已失效/);
       assert.doesNotMatch(err.message, /\u001b/);
+      assert.doesNotMatch(err.message, /[\r\n]/);
+      assert.equal(err.errno, -20);
       return true;
     }
   );
   assert.equal(calls, 3);
+});
+
+test("getShareDlink fails fast on non-transient errno without retrying", async () => {
+  let calls = 0;
+  mockHttp.webJson = async () => {
+    calls += 1;
+    return { errno: -6, show_msg: "鉴权失败" };
+  };
+  await assert.rejects(
+    group.getShareDlink("gid", "123", { fromUk: "1", msgId: "m1" }),
+    (err) => {
+      assert.equal(err.errno, -6);
+      assert.match(err.message, /errno=-6/);
+      assert.match(err.message, /鉴权失败/);
+      assert.doesNotMatch(err.message, /已尝试/);
+      return true;
+    }
+  );
+  assert.equal(calls, 1);
 });
 
 test("getShareZipDlink retries transient sharedownload errno=-20", async () => {
